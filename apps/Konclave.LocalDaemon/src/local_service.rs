@@ -2681,10 +2681,7 @@ fn parse_collaboration_message_id(value: &str) -> Result<KonclaveDomainCore::Mes
 /// collaboration turns because their adapter implements the pre-tool gate,
 /// one-use reply authorization, and delivery-lease ownership the turn relies on.
 fn has_paved_collaboration_adapter(harness: HarnessKind) -> bool {
-    match harness {
-        HarnessKind::Copilot | HarnessKind::ClaudeCode => true,
-        HarnessKind::Codex | HarnessKind::Generic | HarnessKind::A2AGateway => false,
-    }
+    matches!(harness, HarnessKind::Copilot | HarnessKind::ClaudeCode)
 }
 
 // The reason strings predate other paved harnesses and remain stable wire values.
