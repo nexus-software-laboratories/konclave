@@ -13,6 +13,47 @@ import { buildExtensionPath } from './package-contract.mjs';
 export const claudePluginRoot = 'build/claude-plugin/konclave';
 export const claudeServerSource = `${buildExtensionPath}claude-code.mjs`;
 const serverPath = 'server/claude-code.mjs';
+const hookServer = 'plugin:konclave:konclave';
+
+// Hook tools run in this plugin's own MCP server, so hooks share the session's grant
+// and turn state without another local endpoint. The pre-tool hook fails closed.
+const hooks = {
+  UserPromptSubmit: [
+    {
+      hooks: [
+        {
+          type: 'mcp_tool',
+          server: hookServer,
+          tool: 'konclave_hook_prompt',
+          input: { prompt: '${prompt}' },
+        },
+      ],
+    },
+  ],
+  PreToolUse: [
+    {
+      matcher: '*',
+      hooks: [
+        {
+          type: 'mcp_tool',
+          server: hookServer,
+          tool: 'konclave_hook_pre_tool',
+          input: {
+            tool_name: '${tool_name}',
+            tool_input: '${tool_input}',
+            agent_id: '${agent_id}',
+          },
+          onFailure: 'block',
+        },
+      ],
+    },
+  ],
+  Stop: [
+    {
+      hooks: [{ type: 'mcp_tool', server: hookServer, tool: 'konclave_hook_stop', input: {} }],
+    },
+  ],
+};
 
 const source = JSON.parse(readFileSync('plugin.json', 'utf8'));
 const manifest = {
@@ -30,6 +71,8 @@ const manifest = {
       args: [`\${CLAUDE_PLUGIN_ROOT}/${serverPath}`],
     },
   },
+  channels: [{ server: 'konclave', displayName: 'Konclave' }],
+  hooks,
 };
 
 rmSync(claudePluginRoot, { recursive: true, force: true });

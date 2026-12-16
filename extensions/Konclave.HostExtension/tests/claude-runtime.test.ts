@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { hookToolNames } from '../src/claude/hooks.js';
 import {
   claudeCodeSessionVariable,
+  type ClaudeCodeDelivery,
+  type ClaudeCodeDeliveryInput,
   connectedInstructions,
   degradedInstructions,
   deriveClaudeCodeProfileId,
@@ -13,6 +16,7 @@ import type { LocalServiceClient } from '../src/service/client.js';
 import { konclaveTools } from '../src/service/tools.js';
 
 const firstToolName = konclaveTools[0]?.name ?? 'missing-tool';
+const hookNames = Object.values(hookToolNames);
 
 function fakeClient(overrides: Partial<LocalServiceClient> = {}): LocalServiceClient {
   return {
@@ -28,6 +32,11 @@ function fakeClient(overrides: Partial<LocalServiceClient> = {}): LocalServiceCl
 function options(overrides: Partial<ClaudeCodeServerOptions> = {}) {
   const written: Record<string, unknown>[] = [];
   const errors: string[] = [];
+  const delivery: ClaudeCodeDelivery & { input?: ClaudeCodeDeliveryInput } = {
+    markIdle: vi.fn(),
+    markActive: vi.fn(),
+    stop: vi.fn(),
+  };
   const base: ClaudeCodeServerOptions = {
     environment: { [claudeCodeSessionVariable]: 'session-identifier' },
     platform: 'linux',
@@ -36,9 +45,24 @@ function options(overrides: Partial<ClaudeCodeServerOptions> = {}) {
     diagnostics: { error: (message) => errors.push(message) },
     connect: async () => fakeClient(),
     write: (line) => written.push(JSON.parse(line) as Record<string, unknown>),
+    startDelivery: (input) => {
+      delivery.input = input;
+      return delivery;
+    },
     ...overrides,
   };
-  return { base, written, errors };
+  return { base, written, errors, delivery };
+}
+
+async function callTool(
+  running: Awaited<ReturnType<typeof startClaudeCodeServer>>,
+  id: number,
+  name: string,
+  args: Record<string, unknown>,
+) {
+  await running.server.handleLine(
+    JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } }),
+  );
 }
 
 async function initializeAndList(server: Awaited<ReturnType<typeof startClaudeCodeServer>>) {
@@ -80,19 +104,89 @@ describe('startClaudeCodeServer', () => {
     );
   });
 
-  it('registers every generated agent tool when connected', async () => {
+  it('registers every generated agent tool and the hook endpoints when connected', async () => {
     const { base, written } = options();
     const running = await startClaudeCodeServer(base);
     await initializeAndList(running);
     expect(written[0]).toMatchObject({
-      result: { instructions: connectedInstructions, serverInfo: { version: '9.9.9' } },
+      result: {
+        instructions: connectedInstructions,
+        serverInfo: { version: '9.9.9' },
+        capabilities: { tools: {}, experimental: { 'claude/channel': {} } },
+      },
     });
-    const listed = (written[1]?.result as { tools: { name: string; inputSchema: unknown }[] })
-      .tools;
-    expect(listed.map((tool) => tool.name)).toEqual(konclaveTools.map((tool) => tool.name));
-    expect(listed.map((tool) => tool.inputSchema)).toEqual(
+    const listed = (
+      written[1]?.result as {
+        tools: { name: string; inputSchema: unknown; _meta?: Record<string, unknown> }[];
+      }
+    ).tools;
+    expect(listed.map((tool) => tool.name)).toEqual([
+      ...konclaveTools.map((tool) => tool.name),
+      ...hookNames,
+    ]);
+    expect(listed.slice(0, konclaveTools.length).map((tool) => tool.inputSchema)).toEqual(
       konclaveTools.map((tool) => tool.parameters),
     );
+    expect(listed.filter((tool) => tool._meta?.['anthropic/alwaysLoad'] === true)).toEqual([
+      expect.objectContaining({ name: 'send_message' }),
+    ]);
+  });
+
+  it('delivers through the channel and tracks session activity from hooks', async () => {
+    const { base, written, delivery } = options();
+    const running = await startClaudeCodeServer(base);
+    await running.server.handleLine(
+      JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+    );
+    expect(delivery.markIdle).toHaveBeenCalledOnce();
+
+    const sessionId = await delivery.input?.session.send({
+      prompt: 'Konclave delivered 1 event',
+      mode: 'enqueue',
+    });
+    expect(sessionId).toEqual(expect.any(String));
+    expect(written.at(-1)).toEqual({
+      jsonrpc: '2.0',
+      method: 'notifications/claude/channel',
+      params: { content: 'Konclave delivered 1 event', meta: { kind: 'konclave_delivery' } },
+    });
+
+    await callTool(running, 6, hookToolNames.prompt, { prompt: 'hello' });
+    expect(delivery.markActive).toHaveBeenCalledOnce();
+    await callTool(running, 7, hookToolNames.stop, {});
+    expect(delivery.markIdle).toHaveBeenCalledTimes(2);
+
+    await running.shutdown();
+    expect(delivery.stop).toHaveBeenCalledOnce();
+  });
+
+  it('leaves tools to native permissions outside a collaboration turn', async () => {
+    const client = fakeClient();
+    const { base, written } = options({ connect: async () => client });
+    const running = await startClaudeCodeServer(base);
+    await callTool(running, 8, hookToolNames.preTool, {
+      tool_name: 'Bash',
+      tool_input: '{"command":"ls"}',
+      agent_id: '',
+    });
+    expect(client.request).not.toHaveBeenCalled();
+    expect(written[0]).toMatchObject({ id: 8, result: { structuredContent: {} } });
+  });
+
+  it('denies a direct call to a hook endpoint', async () => {
+    const { base, written } = options();
+    const running = await startClaudeCodeServer(base);
+    await callTool(running, 9, hookToolNames.preTool, {
+      tool_name: `mcp__plugin_konclave_konclave__${hookToolNames.prompt}`,
+      tool_input: '{}',
+      agent_id: '',
+    });
+    expect(written[0]).toMatchObject({
+      id: 9,
+      result: {
+        structuredContent: { hookSpecificOutput: { permissionDecision: 'deny' } },
+      },
+    });
   });
 
   it('forwards a tool call to the operation of the same name', async () => {
@@ -155,7 +249,7 @@ describe('startClaudeCodeServer', () => {
     expect(written[0]).toMatchObject({ id: 5, result: { isError: true } });
   });
 
-  it('degrades to zero tools when the service is unavailable', async () => {
+  it('degrades to inert hook endpoints when the service is unavailable', async () => {
     const { base, written, errors } = options({
       connect: async () => Promise.reject(new Error('unreachable')),
     });
@@ -163,7 +257,11 @@ describe('startClaudeCodeServer', () => {
     await initializeAndList(running);
     expect(running.client).toBeNull();
     expect(written[0]).toMatchObject({ result: { instructions: degradedInstructions } });
-    expect(written[1]).toMatchObject({ result: { tools: [] } });
+    expect(written[0]).not.toMatchObject({ result: { capabilities: { experimental: {} } } });
+    const listed = (written[1]?.result as { tools: { name: string }[] }).tools;
+    expect(listed.map((tool) => tool.name)).toEqual(hookNames);
+    await callTool(running, 10, hookToolNames.preTool, { tool_name: 'Bash', tool_input: '{}' });
+    expect(written[2]).toMatchObject({ id: 10, result: { structuredContent: {} } });
     expect(errors).toHaveLength(1);
     expect(errors[0]).toContain('Konclave shared service unavailable');
     await expect(running.shutdown()).resolves.toBeUndefined();

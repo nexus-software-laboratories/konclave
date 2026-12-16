@@ -212,6 +212,54 @@ describe('createMcpServer', () => {
   });
 });
 
+describe('channel events', () => {
+  function channelServer(channel: boolean) {
+    const written: unknown[] = [];
+    const notifications: string[] = [];
+    const server = createMcpServer({
+      name: 'konclave',
+      version: '1.2.3',
+      instructions: 'instructions text',
+      tools: [],
+      channel,
+      write: (line) => written.push(JSON.parse(line)),
+      onNotification: (method) => notifications.push(method),
+    });
+    return { server, written, notifications };
+  }
+
+  it('writes a channel notification with identifier meta keys', () => {
+    const { server, written } = channelServer(true);
+    server.notifyChannel('body', { kind: 'k_1' });
+    expect(written).toEqual([
+      {
+        jsonrpc: '2.0',
+        method: 'notifications/claude/channel',
+        params: { content: 'body', meta: { kind: 'k_1' } },
+      },
+    ]);
+  });
+
+  it('refuses meta keys that Claude Code would drop', () => {
+    const { server, written } = channelServer(true);
+    expect(() => server.notifyChannel('body', { 'event-id': 'x' })).toThrow('identifiers');
+    expect(written).toEqual([]);
+  });
+
+  it('refuses channel events without the capability', () => {
+    const { server } = channelServer(false);
+    expect(() => server.notifyChannel('body', {})).toThrow('capability');
+  });
+
+  it('reports client notifications', async () => {
+    const { server, notifications } = channelServer(true);
+    await server.handleLine(
+      JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+    );
+    expect(notifications).toEqual(['notifications/initialized']);
+  });
+});
+
 describe('createLineReader', () => {
   function collect() {
     const lines: string[] = [];

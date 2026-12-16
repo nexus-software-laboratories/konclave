@@ -13,6 +13,8 @@ export interface McpTool {
   readonly name: string;
   readonly description: string;
   readonly inputSchema: Record<string, unknown>;
+  /** Asks Claude Code to load the tool without tool search. */
+  readonly alwaysLoad?: boolean;
   invoke(args: Record<string, unknown>): Promise<McpToolResult>;
 }
 
@@ -23,7 +25,11 @@ export interface McpServerOptions {
   readonly version: string;
   readonly instructions: string;
   readonly tools: readonly McpTool[];
+  /** Declares the Claude Code channel capability so the server may push events. */
+  readonly channel?: boolean;
   write(line: string): void;
+  /** Observes client notifications such as `notifications/initialized`. */
+  onNotification?(method: string): void;
 }
 
 export interface McpServer {
@@ -31,7 +37,17 @@ export interface McpServer {
   handleLine(line: string): Promise<void>;
   /** Reports a discarded oversized line to the client. */
   rejectOversizedLine(): void;
+  /**
+   * Pushes one channel event. Claude Code neither acknowledges nor reports dropped
+   * events, so a returned call proves only that the line was written.
+   *
+   * @throws {Error} When the channel capability is not declared or a meta key is not
+   * an identifier (Claude Code silently drops such keys).
+   */
+  notifyChannel(content: string, meta: Readonly<Record<string, string>>): void;
 }
+
+const channelMetaKey = /^[A-Za-z0-9_]{1,64}$/u;
 
 export interface LineReader {
   push(chunk: Buffer): void;
@@ -155,6 +171,21 @@ export function createMcpServer(options: McpServerOptions): McpServer {
   };
 
   return {
+    notifyChannel(content, meta) {
+      if (!options.channel) {
+        throw new Error('The channel capability is not declared.');
+      }
+      if (!Object.keys(meta).every((key) => channelMetaKey.test(key))) {
+        throw new Error('Channel meta keys must be identifiers.');
+      }
+      options.write(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          method: 'notifications/claude/channel',
+          params: { content, meta },
+        }),
+      );
+    },
     rejectOversizedLine() {
       fail(null, invalidRequest, 'Message exceeds the inbound size bound.');
     },
@@ -178,6 +209,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         return;
       }
       if (!('id' in message)) {
+        options.onNotification?.(message.method);
         return;
       }
       if (!isRequestId(message.id)) {
@@ -189,7 +221,10 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         case 'initialize':
           respond(id, {
             protocolVersion: negotiateProtocolVersion(message.params),
-            capabilities: { tools: {} },
+            capabilities: {
+              tools: {},
+              ...(options.channel ? { experimental: { 'claude/channel': {} } } : {}),
+            },
             serverInfo: { name: options.name, version: options.version },
             instructions: options.instructions,
           });
@@ -203,6 +238,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
               name: tool.name,
               description: tool.description,
               inputSchema: tool.inputSchema,
+              ...(tool.alwaysLoad ? { _meta: { 'anthropic/alwaysLoad': true } } : {}),
             })),
           });
           return;
