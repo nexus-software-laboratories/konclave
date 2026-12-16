@@ -4454,43 +4454,45 @@ mod collaboration_policy_tests {
 
     #[test]
     fn response_continuation_native_admission_requires_current_work_and_never_reply_authority() {
-        for effect in [
-            None,
-            Some(CollaborationPolicyEffect::Allow),
-            Some(CollaborationPolicyEffect::Deny),
-            Some(CollaborationPolicyEffect::RequireLocalApproval),
+        for harness in [
+            HarnessKind::Generic,
+            HarnessKind::Copilot,
+            HarnessKind::ClaudeCode,
         ] {
-            let (fixture, input, response) = crate::persistence::response_continuation_fixture_at(
-                "native-continuation",
-                SystemUnixClock.now_unix_milliseconds(),
-            );
-            let store = &fixture.store;
-            let digest = store
-                .store_collaboration_policy_bundle(&bundle_with_work_permission(
-                    CollaborationPolicyLimits::new(Some(3_600_000), None, None, Some(1)).unwrap(),
-                    effect,
-                ))
-                .unwrap();
-            store
-                .activate_collaboration_policy(
-                    input.conversation_id,
-                    digest,
-                    SystemUnixClock.now_unix_milliseconds(),
-                )
-                .unwrap();
-            let payload = serde_json::to_vec(&json!({
-                "conversationId": crate::mcp::encode_hex(input.conversation_id.as_bytes()),
-                "requestMessageId": crate::mcp::encode_hex(input.request_message_id.as_bytes()),
-                "continuationMessageId": crate::mcp::encode_hex(response.as_bytes()),
-                "notificationId": crate::mcp::encode_hex(input.notification_id.as_bytes()),
-                "leaseGeneration": input.lease_generation,
-            }))
-            .unwrap();
-            for harness in [
-                HarnessKind::Generic,
-                HarnessKind::Copilot,
-                HarnessKind::ClaudeCode,
+            for effect in [
+                None,
+                Some(CollaborationPolicyEffect::Allow),
+                Some(CollaborationPolicyEffect::Deny),
+                Some(CollaborationPolicyEffect::RequireLocalApproval),
             ] {
+                let (fixture, input, response) =
+                    crate::persistence::response_continuation_fixture_at(
+                        "native-continuation",
+                        SystemUnixClock.now_unix_milliseconds(),
+                    );
+                let store = &fixture.store;
+                let digest = store
+                    .store_collaboration_policy_bundle(&bundle_with_work_permission(
+                        CollaborationPolicyLimits::new(Some(3_600_000), None, None, Some(1))
+                            .unwrap(),
+                        effect,
+                    ))
+                    .unwrap();
+                store
+                    .activate_collaboration_policy(
+                        input.conversation_id,
+                        digest,
+                        SystemUnixClock.now_unix_milliseconds(),
+                    )
+                    .unwrap();
+                let payload = serde_json::to_vec(&json!({
+                    "conversationId": crate::mcp::encode_hex(input.conversation_id.as_bytes()),
+                    "requestMessageId": crate::mcp::encode_hex(input.request_message_id.as_bytes()),
+                    "continuationMessageId": crate::mcp::encode_hex(response.as_bytes()),
+                    "notificationId": crate::mcp::encode_hex(input.notification_id.as_bytes()),
+                    "leaseGeneration": input.lease_generation,
+                }))
+                .unwrap();
                 let authorization: serde_json::Value = serde_json::from_slice(
                     &authorize_collaboration_turn_with_lease(
                         store,
