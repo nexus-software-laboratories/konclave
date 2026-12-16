@@ -9,7 +9,11 @@ import { createDeliveryCoordinator, startDeliveryRuntime } from './adapter/runti
 import { formatLocalServiceFailure, type LocalServiceClient } from './service/client.js';
 import { createLocalServiceDeliveryChannel } from './service/delivery.js';
 import { connectInstalledService } from './service/installed.js';
-import { createCopilotPolicyGate, type CopilotPolicyGate } from './service/policy-enforcement.js';
+import {
+  coordinatorTurnCallbacks,
+  createCopilotPolicyGate,
+  type CopilotPolicyGate,
+} from './service/policy-enforcement.js';
 import { isMemoryContextMessage } from './service/prompt-observation.js';
 import {
   createKonclaveCommands,
@@ -339,11 +343,7 @@ export async function bootExtension(
       channel: deliveryChannel,
       session: deliverySession,
       diagnostics: options.diagnostics,
-      authorizeTurn: (events) => policyGate.authorizeTurn(events),
-      completeAuthorizedTurn: (authorization) => policyGate.completeTurn(authorization),
-      canCompleteAuthorizedTurn: (authorization) => policyGate.canCompleteTurn(authorization),
-      activateAuthorizedTurn: (authorization) => policyGate.activate(authorization),
-      clearAuthorizedTurn: () => policyGate.clear(),
+      ...coordinatorTurnCallbacks(policyGate),
     });
     const deliveryRuntime = startDeliveryRuntime({
       channel: deliveryChannel,

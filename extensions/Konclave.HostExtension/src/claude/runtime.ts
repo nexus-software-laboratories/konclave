@@ -8,7 +8,11 @@ import {
 } from '../collaboration-contract.js';
 import { formatLocalServiceFailure, type LocalServiceClient } from '../service/client.js';
 import { createLocalServiceDeliveryChannel } from '../service/delivery.js';
-import { createCopilotPolicyGate, type CopilotPolicyGate } from '../service/policy-enforcement.js';
+import {
+  coordinatorTurnCallbacks,
+  createCopilotPolicyGate,
+  type CopilotPolicyGate,
+} from '../service/policy-enforcement.js';
 import { createKonclaveToolInvokers } from '../service/tools.js';
 import {
   claudeServerName,
@@ -130,11 +134,7 @@ export function startServiceDelivery(input: ClaudeCodeDeliveryInput): ClaudeCode
     channel,
     session: input.session,
     diagnostics: input.diagnostics,
-    authorizeTurn: (events) => input.gate.authorizeTurn(events),
-    completeAuthorizedTurn: (authorization) => input.gate.completeTurn(authorization),
-    canCompleteAuthorizedTurn: (authorization) => input.gate.canCompleteTurn(authorization),
-    activateAuthorizedTurn: (authorization) => input.gate.activate(authorization),
-    clearAuthorizedTurn: () => input.gate.clear(),
+    ...coordinatorTurnCallbacks(input.gate),
   });
   const runtime = startDeliveryRuntime({ channel, coordinator, diagnostics: input.diagnostics });
   void runtime.completed.catch((error: unknown) => {

@@ -9,8 +9,10 @@ import {
   degradedInstructions,
   deriveClaudeCodeProfileId,
   startClaudeCodeServer,
+  startServiceDelivery,
   type ClaudeCodeServerOptions,
 } from '../src/claude/runtime.js';
+import { collaborationTurnTokenLabel } from '../src/collaboration-contract.js';
 import { deriveProfileId } from '../src/runtime.js';
 import type { LocalServiceClient } from '../src/service/client.js';
 import { konclaveTools } from '../src/service/tools.js';
@@ -294,5 +296,119 @@ describe('startClaudeCodeServer', () => {
     await running.shutdown();
     expect(client.close).toHaveBeenCalledOnce();
     expect(errors[0]).toContain('Konclave grant retirement failed');
+  });
+
+  describe('during an authorized turn', () => {
+    const conversation = '11'.repeat(32);
+    const requestMessageId = '66'.repeat(16);
+    const messageId = '77'.repeat(16);
+    const turnToken = '33'.repeat(16);
+    const replyAuthorization = '44'.repeat(16);
+
+    async function activeTurn(request: LocalServiceClient['request'], workAllowed = false) {
+      const client = fakeClient({ request });
+      const harnessOptions = options({ connect: async () => client });
+      const running = await startClaudeCodeServer(harnessOptions.base);
+      harnessOptions.delivery.input?.gate.activate({
+        conversation,
+        policyDigest: '22'.repeat(32),
+        policyName: 'contract-alignment',
+        requestMessageId,
+        attempt: 1,
+        turnToken,
+        workAllowed,
+      });
+      await callTool(running, 20, hookToolNames.prompt, {
+        prompt: `<channel source="konclave" kind="konclave_delivery">\nKonclave delivered 1 update\n${collaborationTurnTokenLabel}: ${turnToken}\n</channel>`,
+      });
+      harnessOptions.written.length = 0;
+      return { client, running, ...harnessOptions };
+    }
+
+    it('attaches the reply reference and one-use authorization to an approved send', async () => {
+      const request = vi.fn(async (operation: string) =>
+        operation === 'send_message'
+          ? { sent: true }
+          : { decision: 'allow', reason: null, authorization: replyAuthorization },
+      );
+      const { running, written } = await activeTurn(request);
+      const send = { conversation_id: conversation, message_id: messageId, text: 'done' };
+      await callTool(running, 21, hookToolNames.preTool, {
+        tool_name: 'mcp__plugin_konclave_konclave__send_message',
+        tool_input: JSON.stringify(send),
+        agent_id: '',
+      });
+      expect(written[0]).toMatchObject({
+        id: 21,
+        result: { structuredContent: { hookSpecificOutput: { hookEventName: 'PreToolUse' } } },
+      });
+      expect(JSON.stringify(written[0])).not.toContain('"deny"');
+      await callTool(running, 22, 'send_message', send);
+      expect(request).toHaveBeenLastCalledWith(
+        'send_message',
+        {
+          ...send,
+          reply_to_message_id: requestMessageId,
+          collaboration_authorization: replyAuthorization,
+        },
+        expect.any(Number),
+      );
+    });
+
+    it('denies a tool the reply-only turn does not map', async () => {
+      const request = vi.fn(async () => ({ decision: 'allow' }));
+      const { running, written } = await activeTurn(request);
+      await callTool(running, 23, hookToolNames.preTool, {
+        tool_name: 'Bash',
+        tool_input: '{"command":"ls"}',
+        agent_id: '',
+      });
+      expect(request).not.toHaveBeenCalled();
+      expect(written[0]).toMatchObject({
+        result: { structuredContent: { hookSpecificOutput: { permissionDecision: 'deny' } } },
+      });
+    });
+
+    it('denies descendant agents and unparsable hook input', async () => {
+      const { running, written } = await activeTurn(
+        vi.fn(async () => ({ decision: 'allow' })),
+        true,
+      );
+      await callTool(running, 24, hookToolNames.preTool, {
+        tool_name: 'Bash',
+        tool_input: '{}',
+        agent_id: 'agent-1',
+      });
+      await callTool(running, 25, hookToolNames.preTool, {});
+      for (const result of written) {
+        expect(result).toMatchObject({
+          result: { structuredContent: { hookSpecificOutput: { permissionDecision: 'deny' } } },
+        });
+      }
+    });
+  });
+});
+
+describe('startServiceDelivery', () => {
+  it('reports delivery failures and stops the claim loop', async () => {
+    const errors: string[] = [];
+    const client = fakeClient({ request: vi.fn(async () => Promise.reject(new Error('down'))) });
+    const delivery = startServiceDelivery({
+      client,
+      session: { send: vi.fn(async () => 'id') },
+      gate: {
+        authorizeTurn: vi.fn(async () => null),
+        completeTurn: vi.fn(async () => 'completed-no-response' as const),
+        canCompleteTurn: () => false,
+        activate: vi.fn(),
+        clear: vi.fn(),
+      } as unknown as ClaudeCodeDeliveryInput['gate'],
+      diagnostics: { error: (message) => errors.push(message) },
+    });
+    delivery.markActive();
+    delivery.markIdle();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    delivery.stop();
+    expect(client.request).toHaveBeenCalled();
   });
 });

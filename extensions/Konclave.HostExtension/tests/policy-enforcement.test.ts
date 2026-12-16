@@ -5,6 +5,7 @@ import type { DeliveredEvent } from '../src/adapter/session.js';
 import type { LocalServiceClient } from '../src/service/client.js';
 import { attachLocalFailure } from '../src/service/failure-diagnostics.js';
 import {
+  coordinatorTurnCallbacks,
   createCopilotPolicyGate,
   type CopilotPolicyGate,
 } from '../src/service/policy-enforcement.js';
@@ -866,5 +867,37 @@ describe('Copilot collaboration policy gate', () => {
         { sessionId: 'session' },
       ),
     ).resolves.toMatchObject({ permissionDecision: 'deny' });
+  });
+});
+
+describe('coordinatorTurnCallbacks', () => {
+  it('forwards every coordinator turn callback to the gate', async () => {
+    const authorization = {
+      conversation,
+      policyDigest,
+      policyName: 'contract-alignment',
+      requestMessageId: '66'.repeat(16),
+      attempt: 1,
+      turnToken: '33'.repeat(16),
+    };
+    const gate = {
+      authorizeTurn: vi.fn(async () => null),
+      completeTurn: vi.fn(async () => 'completed-response' as const),
+      canCompleteTurn: vi.fn(() => true),
+      activate: vi.fn(),
+      clear: vi.fn(),
+    } as unknown as CopilotPolicyGate;
+    const callbacks = coordinatorTurnCallbacks(gate);
+    const events = [requestEvent()];
+    await expect(callbacks.authorizeTurn(events)).resolves.toBeNull();
+    await expect(callbacks.completeAuthorizedTurn(authorization)).resolves.toBe(
+      'completed-response',
+    );
+    expect(callbacks.canCompleteAuthorizedTurn(authorization)).toBe(true);
+    callbacks.activateAuthorizedTurn(authorization);
+    callbacks.clearAuthorizedTurn();
+    expect(gate.authorizeTurn).toHaveBeenCalledWith(events);
+    expect(gate.activate).toHaveBeenCalledWith(authorization);
+    expect(gate.clear).toHaveBeenCalledOnce();
   });
 });

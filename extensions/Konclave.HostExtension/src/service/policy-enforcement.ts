@@ -8,6 +8,7 @@ import type {
   CollaborationTurnDecision,
   DeliveredEvent,
 } from '../adapter/session.js';
+import type { DeliveryCoordinatorOptions } from '../adapter/delivery.js';
 import { isAutomaticTurnEvent, turnRequestMessageId } from '../adapter/session.js';
 import {
   collaborationAuthorizationArgument,
@@ -590,4 +591,26 @@ export function createCopilotPolicyGate(
     },
   };
   return gate;
+}
+
+export type CoordinatorTurnCallbacks = Required<
+  Pick<
+    DeliveryCoordinatorOptions,
+    | 'authorizeTurn'
+    | 'completeAuthorizedTurn'
+    | 'canCompleteAuthorizedTurn'
+    | 'activateAuthorizedTurn'
+    | 'clearAuthorizedTurn'
+  >
+>;
+
+/** Binds a policy gate to the delivery coordinator's turn callbacks. */
+export function coordinatorTurnCallbacks(gate: CopilotPolicyGate): CoordinatorTurnCallbacks {
+  return {
+    authorizeTurn: (events) => gate.authorizeTurn(events),
+    completeAuthorizedTurn: (authorization) => gate.completeTurn(authorization),
+    canCompleteAuthorizedTurn: (authorization) => gate.canCompleteTurn(authorization),
+    activateAuthorizedTurn: (authorization) => gate.activate(authorization),
+    clearAuthorizedTurn: () => gate.clear(),
+  };
 }
