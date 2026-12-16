@@ -38,6 +38,7 @@ import {
 } from '../src/service/transcript.js';
 import {
   connectInstalledService,
+  connectInstalledClaudeCodeService,
   connectInstalledGenericService,
   selectGrantEvidence,
   validateGenericClientIdentity,
@@ -1045,6 +1046,57 @@ describe('shared local service client', () => {
         'invalid_arguments',
       );
     }
+  });
+
+  it('connects a Claude Code profile with Claude Code grant metadata', async () => {
+    const grantRequests: ReceivedRequest[] = [];
+    const service = await startService(
+      () => ({
+        kind: 'respond',
+        value: { device_id: 'cc' },
+      }),
+      undefined,
+      {
+        observeGrantRequest: (request) => grantRequests.push(request),
+      },
+    );
+    const directory = mkdtempSync(join(tmpdir(), 'konclave-claude-code-client-test-'));
+    temporaryDirectories.push(directory);
+    const issuerKeyFile = join(directory, 'account-issuer.key');
+    const serviceConfigFile = join(directory, 'konclave.service.json');
+    writeFileSync(issuerKeyFile, clientSeed, { mode: 0o600 });
+    writeFileSync(
+      serviceConfigFile,
+      JSON.stringify({
+        schemaVersion: 2,
+        endpoint: service.endpoint,
+        issuerKeyId: '07'.repeat(16),
+        issuerKeyVersion: 1,
+        harness: 'copilot',
+        serviceKey: servicePublicKey.toString('hex'),
+        issuerKeyFile,
+        authorizationPolicy: {
+          version: 1,
+          acceptedEvidence: [['account_trusted']],
+        },
+      }),
+      { mode: 0o600 },
+    );
+
+    const client = await connectInstalledClaudeCodeService(
+      { KONCLAVE_SERVICE_CONFIG_FILE: serviceConfigFile },
+      directory,
+      'session-0123456789abcdef01234567',
+    );
+
+    await expect(client.request('get_identity', {})).resolves.toEqual({ device_id: 'cc' });
+    expect(grantRequests).toHaveLength(1);
+    expect(grantRequests[0]?.payload).toMatchObject({
+      profile: 'session-0123456789abcdef01234567',
+      harness: 'claude-code',
+    });
+    await client.retire();
+    await service.close();
   });
 
   it('bounds a stalled UserPresence challenge exchange without shortening the ceremony', async () => {

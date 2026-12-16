@@ -6,6 +6,8 @@ extensions/*/client.mjs
 extensions/*/client.mjs.map
 extensions/*/generic.mjs
 extensions/*/generic.mjs.map
+extensions/*/claude-code.mjs
+extensions/*/claude-code.mjs.map
 
 # Dependencies
 node_modules/

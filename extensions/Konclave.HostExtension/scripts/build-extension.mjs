@@ -8,6 +8,7 @@ mkdirSync(dirname(extensionEntryPath), { recursive: true });
 await build({
   entryPoints: {
     client: 'src/client-api.ts',
+    'claude-code': 'src/claude-code-server.ts',
     extension: 'src/extension.ts',
     generic: 'src/generic-cli.ts',
   },

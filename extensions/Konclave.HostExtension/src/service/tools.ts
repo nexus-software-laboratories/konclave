@@ -116,44 +116,78 @@ function toolRequestId(invocation: ToolInvocation): Buffer {
     .subarray(0, 16);
 }
 
+/** Result of one tool invocation, independent of any harness's result shape. */
+export type ToolInvocationOutcome =
+  | { readonly kind: 'success'; readonly value: unknown }
+  | { readonly kind: 'failure'; readonly message: string };
+
+/** One agent tool bound to the shared client, before harness-specific registration. */
+export interface KonclaveToolInvoker extends KonclaveToolDefinition {
+  /**
+   * Forwards arguments to the operation of the same name. A request identifier, when
+   * supplied, is the stable idempotency key for exact reconciliation.
+   */
+  invoke(args: unknown, requestId?: Buffer): Promise<ToolInvocationOutcome>;
+}
+
 /**
- * Builds the tool handlers that invoke the shared client.
+ * Binds every agent tool to the shared client.
  *
- * A handler forwards the SDK-validated arguments to the operation of the same name
- * and returns the service's structured result. The SDK session/tool-call identity is
- * domain-hashed into a stable idempotency key when available. No handler interprets
- * a successful result. Failures use the SDK's explicit failure contract with finite
- * diagnostic metadata instead of serializing the original exception.
+ * A successful service result is returned without interpretation. Failures carry
+ * finite diagnostic text instead of the serialized original exception.
  */
-export function createKonclaveTools(options: ToolRegistrationOptions): RegisteredTool[] {
+export function createKonclaveToolInvokers(
+  options: ToolRegistrationOptions,
+): KonclaveToolInvoker[] {
   const deadline = options.toolDeadlineMs ?? defaultToolDeadlineMs;
 
   return konclaveTools.map((definition) => ({
-    name: definition.name,
-    description: definition.description,
-    parameters: definition.parameters,
-    defer: alwaysLoadedTools.has(definition.name) ? 'never' : 'auto',
-    async handler(args: unknown, invocation?: ToolInvocation) {
+    ...definition,
+    async invoke(args: unknown, requestId?: Buffer): Promise<ToolInvocationOutcome> {
       let stage: LocalFailureStage = 'tool_arguments';
       try {
         const preparedArgs = options.prepareArguments?.(definition.name, args ?? {}) ?? args ?? {};
-        stage = 'tool_invocation';
-        const requestOptions = invocation
-          ? { deadlineMs: deadline, requestId: toolRequestId(invocation) }
-          : deadline;
         stage = 'tool_dispatch';
-        return await options.client.request(definition.name, preparedArgs, requestOptions);
-      } catch (error) {
-        if (stage === 'tool_invocation') {
-          attachLocalFailure(error, { stage, code: 'invalid_request' });
-        }
-        const failure = formatLocalServiceFailure(error, stage);
+        const requestOptions = requestId ? { deadlineMs: deadline, requestId } : deadline;
         return {
-          resultType: 'failure',
-          textResultForLlm: failure,
-          error: failure,
-        } satisfies ToolResultObject;
+          kind: 'success',
+          value: await options.client.request(definition.name, preparedArgs, requestOptions),
+        };
+      } catch (error) {
+        return { kind: 'failure', message: formatLocalServiceFailure(error, stage) };
       }
+    },
+  }));
+}
+
+/**
+ * Builds the Copilot SDK tool handlers over the shared invokers.
+ *
+ * The SDK session/tool-call identity is domain-hashed into a stable idempotency key
+ * when available. Failures use the SDK's explicit failure contract.
+ */
+export function createKonclaveTools(options: ToolRegistrationOptions): RegisteredTool[] {
+  return createKonclaveToolInvokers(options).map((tool) => ({
+    name: tool.name,
+    description: tool.description,
+    parameters: tool.parameters,
+    defer: alwaysLoadedTools.has(tool.name) ? 'never' : 'auto',
+    async handler(args: unknown, invocation?: ToolInvocation) {
+      let outcome: ToolInvocationOutcome;
+      try {
+        outcome = await tool.invoke(args, invocation ? toolRequestId(invocation) : undefined);
+      } catch (error) {
+        attachLocalFailure(error, { stage: 'tool_invocation', code: 'invalid_request' });
+        outcome = { kind: 'failure', message: formatLocalServiceFailure(error, 'tool_invocation') };
+      }
+      if (outcome.kind === 'success') {
+        return outcome.value;
+      }
+      return {
+        resultType: 'failure',
+        textResultForLlm: outcome.message,
+        error: outcome.message,
+      } satisfies ToolResultObject;
     },
   }));
 }

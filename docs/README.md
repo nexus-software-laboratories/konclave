@@ -124,6 +124,7 @@ This is the repository's Markdown reference, not a separately deployed website.
 - [Verify release integrity and contents](distribution/integrity.md)
 - [Packaged clean-install acceptance](distribution/acceptance.md)
 - [Local Copilot demo](distribution/local-demo.md)
+- [Claude Code plugin](integrations/claude-code.md)
 - [Generic harness client](integrations/generic-client.md)
 - [Harness-neutral adapter SDK](integrations/adapter-sdk.md)
 - [External recipe composition](integrations/recipes.md)
