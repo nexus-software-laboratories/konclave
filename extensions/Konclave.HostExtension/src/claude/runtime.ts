@@ -8,6 +8,7 @@ import {
 } from '../collaboration-contract.js';
 import { formatLocalServiceFailure, type LocalServiceClient } from '../service/client.js';
 import { createLocalServiceDeliveryChannel, readConversationWake } from '../service/delivery.js';
+import { registerSession, sessionDiscoveryIdentity } from '../service/discovery.js';
 import {
   coordinatorTurnCallbacks,
   createCopilotPolicyGate,
@@ -93,6 +94,8 @@ export interface ClaudeCodeServerOptions {
   write(line: string): void;
   /** Replaced in tests; the default claims from the shared service. */
   startDelivery?(input: ClaudeCodeDeliveryInput): ClaudeCodeDelivery;
+  /** The session's project directory; names it in the local discovery roster. */
+  readonly workingDirectory?: string;
 }
 
 export interface ClaudeCodeServer {
@@ -245,6 +248,14 @@ function createConnectedSession(
   // matching send arrives.
   let stagedReplyReference: string | null = null;
   let disabled = false;
+  const discovery = sessionDiscoveryIdentity(
+    options.workingDirectory ?? options.environment.CLAUDE_PROJECT_DIR ?? process.cwd(),
+  );
+  void registerSession(client, discovery).catch((error: unknown) => {
+    options.diagnostics.error(
+      `Konclave discovery registration failed: ${formatLocalServiceFailure(error)}`,
+    );
+  });
 
   // Delivery starts only once a prompt hook has run, proving the hooks that gate
   // delivered turns are live; without them no event is ever pushed.
@@ -367,7 +378,7 @@ function createConnectedSession(
         return hookResult({});
       },
     },
-    commandHookTool(createClaudeCommandRunner({ client })),
+    commandHookTool(createClaudeCommandRunner({ client, commandDependencies: { discovery } })),
   ];
 
   const session: DeliverySession = {

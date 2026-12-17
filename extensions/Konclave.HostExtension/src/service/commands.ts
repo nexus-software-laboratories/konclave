@@ -19,6 +19,18 @@ import { formatMessageDeliveryStatus, getMessageDeliveryStatus } from './deliver
 import { isRecord, requireHexIdentifier } from './validation.js';
 import { isRequestDeliveryOutcome, type RequestDeliveryOutcome } from './request-delivery.js';
 import {
+  acceptOffer,
+  connectByLabel,
+  declineOffer,
+  deriveSessionAlias,
+  listSessions,
+  normalizeSessionLabel,
+  pendingOffers,
+  registerSession,
+  type DiscoveredSession,
+  type DiscoveryIdentity,
+} from './discovery.js';
+import {
   serviceOperations,
   trustedDeviceOperations,
   verificationOperations,
@@ -90,6 +102,8 @@ export interface CommandDependencies {
   readonly clipboard?: PairingClipboard;
   readonly terminalColumns?: () => number | undefined;
   readonly terminalInteractive?: () => boolean;
+  /** This session's discovery identity; absent where the session cannot be discovered. */
+  readonly discovery?: DiscoveryIdentity;
 }
 
 export interface PolicySourceReadOptions {
@@ -386,6 +400,10 @@ const helpLines = [
   '  /konclave connect <token>                           Join and complete an AccountTrusted connection.',
   '  /konclave connect <konclave://pair/token>           Join from a pairing deep link.',
   '  /konclave connect resume <pairing>                  Resume one interrupted AccountTrusted connection.',
+  '  /konclave connect <session-label>                   Connect to a local session listed by /konclave sessions.',
+  '  /konclave sessions                                  List discoverable sessions of this installation.',
+  '  /konclave offers [accept|decline <offer>]           Show or answer connection offers from local sessions.',
+  '  /konclave discover [off|as <label>]                 Show, rename, or opt this session out of discovery.',
   '  /konclave clipboard clear                           Clear a token copied by this session.',
   '  /konclave pair [member|administrator]               Create a full recovery capability.',
   '  /konclave join <capability>                         Redeem a full recovery capability.',
@@ -905,6 +923,18 @@ function requiredShortCode(value: unknown, label: string): string {
     throw new Error(`the ${label} must contain exactly six decimal digits`);
   }
   return value;
+}
+
+function isPairingHandoff(value: string): boolean {
+  try {
+    parsePairingHandoff(value);
+    return true;
+  } catch (error: unknown) {
+    if (error instanceof PairingHandoffError) {
+      return false;
+    }
+    throw error;
+  }
 }
 
 function requirePairingHandoff(value: string): PairingHandoff {
@@ -2610,6 +2640,86 @@ function selectedConversation(value: unknown): string {
   );
 }
 
+const localOfferApproval =
+  'approval policy: AccountTrusted; same-installation local offer; no independent identity verification';
+
+/** Registers this session again, which keeps its handle, so a reopened lane recovers. */
+async function requireDiscoverable(
+  client: LocalServiceClient,
+  identity: DiscoveryIdentity | undefined,
+): Promise<void> {
+  if (identity === undefined) {
+    throw new Error('local discovery is unavailable in this session');
+  }
+  const outcome = await registerSession(client, identity);
+  if (outcome === 'opted_out') {
+    throw new Error('this session is not discoverable; run /konclave discover as <label>');
+  }
+  if (outcome === 'unavailable') {
+    throw new Error(
+      'local discovery is off for this installation or requires the AccountTrusted policy',
+    );
+  }
+}
+
+function describeSession(session: DiscoveredSession): string {
+  return `${session.label} (${session.harness}, ${session.state})`;
+}
+
+async function renderSessions(
+  presentation: CommandPresentation,
+  sessions: readonly DiscoveredSession[],
+): Promise<void> {
+  if (sessions.length === 0) {
+    await presentation.write('discoverable sessions: none');
+    return;
+  }
+  for (const session of sessions) {
+    await presentation.write(describeSession(session));
+  }
+}
+
+/**
+ * Records the peer's roster label as its trusted-device alias, unless the peer already
+ * has an alias or the derived alias names another active device; renaming is explicit.
+ */
+async function recordSessionAlias(
+  client: LocalServiceClient,
+  presentation: CommandPresentation,
+  peerDeviceId: string,
+  peerLabel: string,
+): Promise<void> {
+  const alias = deriveSessionAlias(peerLabel);
+  if (alias === null) {
+    await presentation.write('no alias recorded: the session label has no letters or digits');
+    return;
+  }
+  const devices = parseTrustedDevices(await client.request(trustedDeviceOperations.list, {}));
+  const current = devices.find(
+    (device) => device.deviceId === peerDeviceId && device.status === 'active',
+  );
+  if (current) {
+    await presentation.write(`alias: ${current.alias} (kept)`);
+    return;
+  }
+  if (
+    devices.some(
+      (device) =>
+        device.alias === alias && device.status === 'active' && device.deviceId !== peerDeviceId,
+    )
+  ) {
+    await presentation.write(`no alias recorded: ${alias} already names another device`);
+    return;
+  }
+  const result = parseTrustedDeviceAliasResult(
+    await client.request(trustedDeviceOperations.setAlias, { device_id: peerDeviceId, alias }),
+  );
+  if (result.deviceId !== peerDeviceId || result.alias !== alias) {
+    throw new Error('the local service trusted-device alias identity is malformed');
+  }
+  await presentation.write(`alias: ${alias}`);
+}
+
 async function selectActiveConversation(
   client: LocalServiceClient,
   conversationId: string,
@@ -2640,6 +2750,80 @@ export function createKonclaveCommands(dependencies: CommandDependencies): Regis
   const terminalColumns = dependencies.terminalColumns ?? defaultTerminalColumns;
   const terminalInteractive = dependencies.terminalInteractive ?? defaultTerminalInteractive;
   let clipboardReceipt: ClipboardWriteReceipt | undefined;
+
+  const finishLocalConnection = async (
+    initial: PairingStatus,
+    peerLabel: string,
+    commandDeadline: number,
+  ): Promise<void> => {
+    if (initial.requestedRole !== 'member') {
+      throw new Error('connect accepts only member pairing requests');
+    }
+    await presentation.write(localOfferApproval);
+    await presentation.detail(`recovery: /konclave connect resume ${initial.pairingId}`);
+    const status = await completeAccountTrustedPairing(
+      client,
+      initial,
+      presentation,
+      commandDeadline,
+      nowUnixMilliseconds,
+      sleep,
+    );
+    if (!status.conversationId) {
+      throw new Error('completed pairing is missing its conversation');
+    }
+    const peerDeviceId =
+      status.localRole === 'joiner' ? status.inviterDeviceId : status.joinerDeviceId;
+    if (!peerDeviceId) {
+      throw new Error('completed pairing is missing its peer device');
+    }
+    await selectActiveConversation(client, status.conversationId);
+    await recordSessionAlias(client, presentation, peerDeviceId, peerLabel);
+    await presentation.write(`connected to ${peerLabel}: ${status.conversationId}`);
+    await presentation.detail('next: /konclave send -- <message>');
+  };
+
+  const connectLocalSession = async (label: string, commandDeadline: number): Promise<void> => {
+    await requireDiscoverable(client, dependencies.discovery);
+    let result;
+    try {
+      result = await connectByLabel(client, label);
+    } catch (error) {
+      if (error instanceof LocalServiceError && error.code === 'conflict') {
+        throw new Error(
+          `connect ${bounded(label)} was refused: an offer to it may be pending, or it shares this session's profile`,
+          { cause: error },
+        );
+      }
+      throw error;
+    }
+    switch (result.status) {
+      case 'unresolved':
+        await presentation.write(
+          result.reason === 'ambiguous'
+            ? `${bounded(label)} matches more than one session; rename one with /konclave discover as <label>`
+            : `no discoverable session is labelled ${bounded(label)}`,
+        );
+        await renderSessions(presentation, result.sessions);
+        return;
+      case 'existing':
+        await selectActiveConversation(client, result.conversationId);
+        await presentation.write(
+          `connected to ${result.to.label}: ${result.conversationId} (existing conversation)`,
+        );
+        return;
+      case 'offered':
+        await presentation.write(
+          `offer sent to ${describeSession(result.to)}; waiting for it to accept`,
+        );
+        await finishLocalConnection(
+          parsePairingStatus(result.pairing),
+          result.to.label,
+          commandDeadline,
+        );
+        return;
+    }
+  };
 
   const runPolicy = async (raw: string): Promise<void> => {
     const parsed = parseCommand(raw);
@@ -2981,6 +3165,80 @@ export function createKonclaveCommands(dependencies: CommandDependencies): Regis
         }
         return;
       }
+      case 'sessions': {
+        requireNoArguments(argumentsText, subcommand);
+        await requireDiscoverable(client, dependencies.discovery);
+        await renderSessions(presentation, await listSessions(client));
+        return;
+      }
+      case 'discover': {
+        const identity = dependencies.discovery;
+        if (identity === undefined) {
+          throw new Error('local discovery is unavailable in this session');
+        }
+        const usage = '/konclave discover [off|as <label>]';
+        const trimmed = argumentsText.trim();
+        if (trimmed.toLowerCase() === 'off') {
+          identity.label = null;
+        } else if (/^as(?:\s|$)/iu.test(trimmed)) {
+          const label = normalizeSessionLabel(trimmed.slice(2));
+          if (label === null) {
+            throw new Error(`usage: ${usage}`);
+          }
+          identity.label = label;
+        } else if (trimmed.length > 0) {
+          throw new Error(`usage: ${usage}`);
+        }
+        const outcome = await registerSession(client, identity);
+        await presentation.write(
+          outcome === 'unavailable'
+            ? 'discovery: off for this installation (requires AccountTrusted and local discovery enabled)'
+            : identity.label === null
+              ? 'discovery: this session is not discoverable'
+              : `discovery: discoverable as ${identity.label}`,
+        );
+        return;
+      }
+      case 'offers': {
+        await requireDiscoverable(client, dependencies.discovery);
+        const parts = parseCommandArguments(argumentsText);
+        const usage = '/konclave offers [accept|decline <offer>]';
+        if (parts.length === 0) {
+          const offers = await pendingOffers(client);
+          if (offers.length === 0) {
+            await presentation.write('connection offers: none');
+            return;
+          }
+          for (const offer of offers) {
+            await presentation.write(
+              `offer ${offer.offerId} from ${describeSession(offer.from)}; expires in ${Math.ceil(offer.expiresInMilliseconds / 1_000)}s${offer.decision === 'accept' ? '; local-auto-accept applies' : ''}`,
+            );
+          }
+          await presentation.detail('accept: /konclave offers accept <offer>');
+          return;
+        }
+        requireArgumentCount(parts, 2, 2, usage);
+        const action = parts[0]?.toLowerCase();
+        const offerId = requireHexIdentifier(parts[1], 32, 'offer identifier');
+        if (action === 'decline') {
+          await declineOffer(client, offerId);
+          await presentation.write(`offer ${offerId} declined`);
+          return;
+        }
+        if (action !== 'accept') {
+          throw new Error(`usage: ${usage}`);
+        }
+        await requireAccountTrusted(client);
+        const offer = (await pendingOffers(client)).find((pending) => pending.offerId === offerId);
+        if (offer === undefined) {
+          throw new Error(`offer ${offerId} is not pending for this session`);
+        }
+        const commandDeadline = nowUnixMilliseconds() + maxConnectWaitMilliseconds;
+        const accepted = parsePairingStatus(await acceptOffer(client, offerId));
+        await presentation.write(`accepted offer from ${describeSession(offer.from)}; connecting`);
+        await finishLocalConnection(accepted, offer.from.label, commandDeadline);
+        return;
+      }
       case 'devices': {
         requireNoArguments(argumentsText, subcommand);
         const devices = parseTrustedDevices(await client.request(trustedDeviceOperations.list, {}));
@@ -3162,6 +3420,11 @@ export function createKonclaveCommands(dependencies: CommandDependencies): Regis
               sleep,
             );
             await renderShortCodeVerification(presentation, verification);
+            return;
+          }
+          if (dependencies.discovery !== undefined && !isPairingHandoff(shortCode)) {
+            await requireAccountTrusted(client);
+            await connectLocalSession(shortCode, commandDeadline);
             return;
           }
           const handoff = requirePairingHandoff(shortCode);

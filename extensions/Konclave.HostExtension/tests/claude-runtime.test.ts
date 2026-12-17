@@ -32,6 +32,13 @@ function fakeClient(overrides: Partial<LocalServiceClient> = {}): LocalServiceCl
   };
 }
 
+/** Service calls other than the session's startup discovery registration. */
+function gatedCalls(request: unknown): unknown[][] {
+  return vi
+    .mocked(request as (operation: string) => unknown)
+    .mock.calls.filter(([operation]) => operation !== 'discovery.register');
+}
+
 function options(overrides: Partial<ClaudeCodeServerOptions> = {}) {
   const written: Record<string, unknown>[] = [];
   const errors: string[] = [];
@@ -191,6 +198,24 @@ describe('startClaudeCodeServer', () => {
     expect(startDelivery).toHaveBeenCalledOnce();
   });
 
+  it('registers the session for local discovery under its project directory name', async () => {
+    const client = fakeClient();
+    const { base } = options({
+      connect: async () => client,
+      environment: {
+        [claudeCodeSessionVariable]: 'session-identifier',
+        CLAUDE_PROJECT_DIR: '/work/api-server',
+      },
+    });
+    await startClaudeCodeServer(base);
+    await vi.waitFor(() =>
+      expect(client.request).toHaveBeenCalledWith('discovery.register', {
+        label: 'api-server',
+        workspace: expect.stringContaining('api-server'),
+      }),
+    );
+  });
+
   it('leaves tools to native permissions outside a collaboration turn', async () => {
     const client = fakeClient();
     const { base, written } = options({ connect: async () => client });
@@ -200,7 +225,7 @@ describe('startClaudeCodeServer', () => {
       tool_input: '{"command":"ls"}',
       agent_id: '',
     });
-    expect(client.request).not.toHaveBeenCalled();
+    expect(gatedCalls(client.request)).toEqual([]);
     expect(written[0]).toMatchObject({ id: 8, result: { structuredContent: {} } });
   });
 
@@ -315,7 +340,7 @@ describe('startClaudeCodeServer', () => {
         },
       }),
     );
-    expect(client.request).not.toHaveBeenCalled();
+    expect(gatedCalls(client.request)).toEqual([]);
     expect(written[0]).toMatchObject({ id: 5, result: { isError: true } });
   });
 
@@ -432,7 +457,7 @@ describe('startClaudeCodeServer', () => {
         tool_input: '{"command":"ls"}',
         agent_id: '',
       });
-      expect(request).not.toHaveBeenCalled();
+      expect(gatedCalls(request)).toEqual([]);
       expect(written[0]).toMatchObject({
         result: { structuredContent: { hookSpecificOutput: { permissionDecision: 'deny' } } },
       });
