@@ -1,105 +1,110 @@
 import type { LocalServiceClient } from '../service/client.js';
 import { createKonclaveCommands, type CommandDependencies } from '../service/commands.js';
-import { deriveClaudeCodeProfileId } from './runtime.js';
 
-/** Name Claude Code reports for the plugin's `/konclave` command. */
+/** Name Claude Code reports for the plugin's `/konclave` skill. */
 export const konclaveCommandName = 'konclave:konclave';
 
-const maxReasonCharacters = 16_000;
+/** Metadata Claude Code attaches to a tool call the model made; hook calls carry none. */
+export const modelToolUseMetaKey = 'claudecode/toolUseId';
 
-export interface ClaudeCommandInput {
-  readonly environment: Readonly<Record<string, string | undefined>>;
-  readonly moduleDir: string;
-  readonly platform: NodeJS.Platform;
-  readonly hookInput: unknown;
-  readonly connect: (
-    environment: Readonly<Record<string, string | undefined>>,
-    moduleDir: string,
-    profile: string,
-    platform: NodeJS.Platform,
-  ) => Promise<LocalServiceClient>;
+const maxReasonCharacters = 16_000;
+const defaultHandoffMilliseconds = 8_000;
+
+export interface ClaudeCommandRunnerOptions {
+  readonly client: LocalServiceClient;
+  readonly handoffMilliseconds?: number;
   readonly commandDependencies?: Omit<CommandDependencies, 'client' | 'output'>;
 }
 
+export interface ClaudeCommandRunner {
+  /**
+   * Answers one `UserPromptExpansion` hook call: the blocking hook output for
+   * `/konclave`, or an empty object that lets any other expansion through.
+   */
+  expansion(args: Record<string, unknown>): Promise<Record<string, unknown>>;
+}
+
 /**
- * Runs `/konclave` for a `UserPromptExpansion` hook and returns the hook output.
+ * Runs `/konclave` inside the plugin's MCP server for an `mcp_tool` hook.
  *
- * The command runs in this hook process rather than as a tool of the plugin's MCP
- * server, so a model can never reach operator commands even when hooks are disabled.
- * The output blocks the expansion: Claude Code shows the command's result to the user
- * and never starts a model turn. Any other expansion returns `null` and passes through.
+ * A command that is still running after the handoff window, such as pairing that waits
+ * for the other device, keeps running in the server; the output so far is returned
+ * now and the rest is shown with the next `/konclave` command.
  */
-export async function runClaudeCommand(input: ClaudeCommandInput): Promise<object | null> {
-  const args = konclaveCommandArguments(input.hookInput);
-  if (args === null) {
-    return null;
-  }
-  const lines: string[] = [];
-  let connected: Promise<LocalServiceClient> | undefined;
-  try {
-    const profile = deriveClaudeCodeProfileId(input.environment);
-    // Connect on the first service request so `help` and argument errors answer even
-    // when the shared service is down.
-    const connect = () =>
-      (connected ??= input.connect(input.environment, input.moduleDir, profile, input.platform));
-    const client: LocalServiceClient = {
-      profile,
-      get connected() {
-        return connected !== undefined;
+export function createClaudeCommandRunner(
+  options: ClaudeCommandRunnerOptions,
+): ClaudeCommandRunner {
+  const handoffMilliseconds = options.handoffMilliseconds ?? defaultHandoffMilliseconds;
+  let lines: string[] = [];
+  const [command] = createKonclaveCommands({
+    ...options.commandDependencies,
+    client: options.client,
+    output: {
+      write(line) {
+        lines.push(line);
       },
-      request: async (operation, payload, options) =>
-        (await connect()).request(operation, payload, options),
-      retire: async () => {
-        await (await connected)?.retire();
-      },
-      close: () => {
-        void connected?.then((opened) => opened.close()).catch(() => undefined);
-      },
-    };
-    const [command] = createKonclaveCommands({
-      ...input.commandDependencies,
-      client,
-      output: {
-        write(line) {
-          lines.push(line);
-        },
-      },
-      terminalInteractive: () => false,
-    });
-    await command?.handler({
-      args,
-      command: `/konclave ${args}`.trim(),
-      commandName: 'konclave',
-      sessionId: input.environment.CLAUDE_CODE_SESSION_ID ?? '',
-    });
-  } catch (error) {
-    lines.push(`konclave: ${error instanceof Error ? error.message : 'command failed'}`);
-  } finally {
-    const opened = await connected?.catch(() => undefined);
-    if (opened) {
-      await opened.retire().catch(() => undefined);
-      opened.close();
-    }
-  }
-  return blockedExpansion(lines.join('\n'));
+    },
+    terminalInteractive: () => false,
+  });
+
+  return {
+    async expansion(args) {
+      if (
+        args.command_source !== 'plugin' ||
+        args.command_name !== konclaveCommandName ||
+        !command
+      ) {
+        return {};
+      }
+      const commandArgs = typeof args.command_args === 'string' ? args.command_args.trim() : '';
+      const earlier = lines;
+      lines = [];
+      const finished = command
+        .handler({
+          args: commandArgs,
+          command: `/konclave ${commandArgs}`.trim(),
+          commandName: 'konclave',
+          sessionId: '',
+        })
+        .then(() => true);
+      let timer: NodeJS.Timeout | undefined;
+      const handedOff = new Promise<false>((resolve) => {
+        timer = setTimeout(() => resolve(false), handoffMilliseconds);
+      });
+      const done = await Promise.race([finished, handedOff]);
+      clearTimeout(timer);
+      const output = [
+        ...(earlier.length > 0
+          ? ['Output from an earlier /konclave command:', ...earlier, '']
+          : []),
+        ...lines,
+        ...(done
+          ? []
+          : [
+              'konclave: still running; its remaining output appears with your next /konclave command.',
+            ]),
+      ];
+      lines = [];
+      return blockedExpansion(output.join('\n'));
+    },
+  };
 }
 
-function konclaveCommandArguments(hookInput: unknown): string | null {
-  if (typeof hookInput !== 'object' || hookInput === null) {
-    return null;
-  }
-  const record = hookInput as Record<string, unknown>;
-  if (
-    record.hook_event_name !== 'UserPromptExpansion' ||
-    record.command_source !== 'plugin' ||
-    record.command_name !== konclaveCommandName
-  ) {
-    return null;
-  }
-  return typeof record.command_args === 'string' ? record.command_args.trim() : '';
+/** A client for the degraded server: every service request reports the service unavailable. */
+export function unavailableServiceClient(profile: string): LocalServiceClient {
+  return {
+    profile,
+    connected: false,
+    request: () =>
+      Promise.reject(
+        new Error('shared service unavailable; run Install-Konclave.ps1 -Action Status'),
+      ),
+    retire: () => Promise.resolve(),
+    close: () => undefined,
+  };
 }
 
-function blockedExpansion(text: string): object {
+function blockedExpansion(text: string): Record<string, unknown> {
   const reason =
     text.length > maxReasonCharacters ? `${text.slice(0, maxReasonCharacters)}\n…` : text;
   return {

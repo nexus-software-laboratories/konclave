@@ -9,7 +9,6 @@ await build({
   entryPoints: {
     client: 'src/client-api.ts',
     'claude-code': 'src/claude-code-server.ts',
-    'claude-code-command': 'src/claude-code-command.ts',
     extension: 'src/extension.ts',
     generic: 'src/generic-cli.ts',
   },

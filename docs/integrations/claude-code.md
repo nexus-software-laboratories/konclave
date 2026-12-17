@@ -34,8 +34,8 @@ npm run build
 ```
 
 The build assembles `build/claude-plugin/konclave/` containing
-`.claude-plugin/plugin.json`, `server/claude-code.mjs`, `server/claude-code-command.mjs`,
-and `skills/konclave/SKILL.md`. Load it for one session:
+`.claude-plugin/plugin.json`, `server/claude-code.mjs`, and
+`skills/konclave/SKILL.md`. Load it for one session:
 
 ```shell
 claude --plugin-dir <repository>/extensions/Konclave.HostExtension/build/claude-plugin/konclave
@@ -121,19 +121,27 @@ A command never involves the model:
 
 - `/konclave` is a plugin skill with `disable-model-invocation: true`, so the model
   cannot invoke it.
-- A `UserPromptExpansion` command hook runs the command in its own short-lived
-  process. Claude Code passes the typed arguments to the hook verbatim, and the hook
-  answers with a blocking decision whose reason is the command's output. Claude Code
-  shows that output and starts no model turn.
-- The hook process derives the same profile as the session's MCP server from
-  `CLAUDE_CODE_SESSION_ID`, connects with its own grant only when the command needs
-  the service, and retires that grant before exiting.
+- A `UserPromptExpansion` `mcp_tool` hook passes the typed arguments verbatim to the
+  internal `konclave_hook_command` endpoint of the plugin's own server, which runs the
+  command with the session's existing grant. The hook answers with a blocking decision
+  whose reason is the command's output, so Claude Code shows it and starts no model
+  turn. Any other skill or command passes through unchanged.
+- A tool call the model makes carries Claude Code's tool-use metadata, which a hook
+  call does not; the server refuses `konclave_hook_command` whenever that metadata is
+  present. Operator commands such as `/konclave wake` therefore stay out of the agent
+  tool surface even when plugin hooks are disabled.
+- A command still running after a few seconds, such as pairing that waits for the
+  other device, keeps running in the server. The output so far is shown now; the rest
+  is shown with the next `/konclave` command.
 
-Operator commands such as `/konclave wake` are therefore not MCP tools, so a model
-cannot reach them even when plugin hooks are disabled. With hooks disabled,
-`/konclave` does not run, and the skill's body tells the model to take no action.
-Claude Code prefixes the output with a fixed line saying a hook blocked the
-operation; that is how the result is displayed, not a failure.
+With hooks disabled, `/konclave` does not run and the skill's body tells the model to
+take no action. Claude Code prefixes the output with a fixed line saying a hook
+blocked the operation; that is its display format, not a failure. Claude Code keeps
+the output in the session's local transcript file but not in the model's context.
+
+Like any process of the same operating-system account, a command the model runs
+through the Bash tool can reach the shared service under `AccountTrusted`; Bash is
+governed by Claude Code's own permissions, not by Konclave.
 
 ## Degraded mode
 

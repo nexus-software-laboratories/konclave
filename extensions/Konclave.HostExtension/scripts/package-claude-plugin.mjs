@@ -12,9 +12,7 @@ import { buildExtensionPath } from './package-contract.mjs';
 
 export const claudePluginRoot = 'build/claude-plugin/konclave';
 export const claudeServerSource = `${buildExtensionPath}claude-code.mjs`;
-export const claudeCommandSource = `${buildExtensionPath}claude-code-command.mjs`;
 const serverPath = 'server/claude-code.mjs';
-const commandPath = 'server/claude-code-command.mjs';
 const hookServer = 'plugin:konclave:konclave';
 
 // Hook tools run in this plugin's own MCP server, so hooks share the session's grant
@@ -55,15 +53,20 @@ const hooks = {
       hooks: [{ type: 'mcp_tool', server: hookServer, tool: 'konclave_hook_stop', input: {} }],
     },
   ],
-  // `/konclave` runs in its own process, never as an MCP tool, so the model cannot
-  // reach operator commands; blocking the expansion keeps the model out of the turn.
+  // `/konclave` answers with a blocking decision, so Claude Code shows the output and
+  // never starts a model turn. The server refuses the endpoint when the model calls it.
   UserPromptExpansion: [
     {
       hooks: [
         {
-          type: 'command',
-          command: `node "\${CLAUDE_PLUGIN_ROOT}/${commandPath}"`,
-          timeout: 300,
+          type: 'mcp_tool',
+          server: hookServer,
+          tool: 'konclave_hook_command',
+          input: {
+            command_name: '${command_name}',
+            command_args: '${command_args}',
+            command_source: '${command_source}',
+          },
         },
       ],
     },
@@ -111,7 +114,6 @@ writeFileSync(
   `${JSON.stringify(manifest, null, 2)}\n`,
 );
 copyFileSync(claudeServerSource, join(claudePluginRoot, serverPath));
-copyFileSync(claudeCommandSource, join(claudePluginRoot, commandPath));
 mkdirSync(join(claudePluginRoot, 'skills', 'konclave'), { recursive: true });
 writeFileSync(join(claudePluginRoot, 'skills', 'konclave', 'SKILL.md'), commandMarkdown);
 

@@ -15,7 +15,8 @@ export interface McpTool {
   readonly inputSchema: Record<string, unknown>;
   /** Asks Claude Code to load the tool without tool search. */
   readonly alwaysLoad?: boolean;
-  invoke(args: Record<string, unknown>): Promise<McpToolResult>;
+  /** `meta` is the request's `_meta`, which the client sets and the model cannot. */
+  invoke(args: Record<string, unknown>, meta: Record<string, unknown>): Promise<McpToolResult>;
 }
 
 export type McpToolResult = ToolInvocationOutcome;
@@ -159,7 +160,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       fail(id, invalidParams, 'Tool arguments must be an object.');
       return;
     }
-    const outcome = await tool.invoke(args);
+    const outcome = await tool.invoke(args, isRecord(params._meta) ? params._meta : {});
     switch (outcome.kind) {
       case 'success':
         respond(id, successContent(outcome.value));

@@ -1,26 +1,24 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { konclaveCommandName, runClaudeCommand } from '../src/claude/commands.js';
-import { deriveClaudeCodeProfileId } from '../src/claude/runtime.js';
+import {
+  createClaudeCommandRunner,
+  konclaveCommandName,
+  unavailableServiceClient,
+} from '../src/claude/commands.js';
 import type { LocalServiceClient } from '../src/service/client.js';
-
-const environment = { CLAUDE_CODE_SESSION_ID: 'session-one' };
 
 function expansion(args: string, overrides: Record<string, unknown> = {}) {
   return {
-    hook_event_name: 'UserPromptExpansion',
-    expansion_type: 'slash_command',
     command_name: konclaveCommandName,
     command_args: args,
     command_source: 'plugin',
-    prompt: `/konclave ${args}`,
     ...overrides,
   };
 }
 
 function serviceClient(request: LocalServiceClient['request']): LocalServiceClient {
   return {
-    profile: 'unused',
+    profile: 'session-test',
     connected: true,
     request,
     retire: vi.fn().mockResolvedValue(undefined),
@@ -28,73 +26,62 @@ function serviceClient(request: LocalServiceClient['request']): LocalServiceClie
   };
 }
 
-async function run(hookInput: unknown, connect = vi.fn()) {
-  const output = await runClaudeCommand({
-    environment,
-    moduleDir: '/plugin/server',
-    platform: 'linux',
-    hookInput,
-    connect,
-  });
-  return { output: output as { decision?: string; reason?: string } | null, connect };
-}
-
-describe('Claude Code /konclave command hook', () => {
+describe('Claude Code /konclave command runner', () => {
   it.each([
-    [null],
-    ['text'],
     [expansion('status', { command_name: 'other:command' })],
     [expansion('status', { command_source: 'project' })],
-    [expansion('status', { hook_event_name: 'UserPromptSubmit' })],
-  ])('passes through anything but the plugin command: %j', async (hookInput) => {
-    const { output, connect } = await run(hookInput);
-    expect(output).toBeNull();
-    expect(connect).not.toHaveBeenCalled();
+    [{}],
+  ])('lets any other expansion through: %j', async (args) => {
+    const request = vi.fn();
+    const runner = createClaudeCommandRunner({ client: serviceClient(request) });
+    await expect(runner.expansion(args)).resolves.toEqual({});
+    expect(request).not.toHaveBeenCalled();
   });
 
-  it('answers help without connecting and never starts a model turn', async () => {
-    const { output, connect } = await run(expansion('help'));
-    expect(connect).not.toHaveBeenCalled();
+  it('blocks the expansion with the command output so no model turn starts', async () => {
+    const runner = createClaudeCommandRunner({ client: serviceClient(vi.fn()) });
+    const output = await runner.expansion(expansion('help'));
     expect(output).toMatchObject({
       decision: 'block',
       hookSpecificOutput: { hookEventName: 'UserPromptExpansion', suppressOriginalPrompt: true },
     });
-    expect(output?.reason).toContain('Konclave commands');
+    expect(output.reason).toContain('Konclave commands');
   });
 
-  it('runs a service command as the session profile and retires the grant', async () => {
-    const opened = serviceClient(
-      vi.fn().mockResolvedValue({ device_id: 'ab'.repeat(32), profile: 'session' }),
+  it('runs service commands through the session client', async () => {
+    const request = vi.fn().mockResolvedValue({ device_id: 'ab'.repeat(32) });
+    const runner = createClaudeCommandRunner({ client: serviceClient(request) });
+    const output = await runner.expansion(expansion('identity'));
+    expect(request).toHaveBeenCalled();
+    expect(output.decision).toBe('block');
+  });
+
+  it('hands off a long command and shows its remaining output next time', async () => {
+    let release: () => void = () => undefined;
+    const request = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({ device_id: 'cd'.repeat(32) });
+        }),
     );
-    const connect = vi.fn().mockResolvedValue(opened);
-    const { output } = await run(expansion('identity'), connect);
-    expect(connect).toHaveBeenCalledWith(
-      environment,
-      '/plugin/server',
-      deriveClaudeCodeProfileId(environment),
-      'linux',
-    );
-    expect(opened.request).toHaveBeenCalled();
-    expect(opened.retire).toHaveBeenCalledOnce();
-    expect(opened.close).toHaveBeenCalledOnce();
-    expect(output?.decision).toBe('block');
+    const runner = createClaudeCommandRunner({
+      client: serviceClient(request),
+      handoffMilliseconds: 10,
+    });
+    const first = await runner.expansion(expansion('identity'));
+    expect(first.reason).toContain('still running');
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const second = await runner.expansion(expansion('help'));
+    expect(second.reason).toContain('Output from an earlier /konclave command:');
+    expect(second.reason).toContain('cd'.repeat(32));
   });
 
   it('reports an unavailable service as command output', async () => {
-    const connect = vi.fn().mockRejectedValue(new Error('service down'));
-    const { output } = await run(expansion('status'), connect);
-    expect(output?.decision).toBe('block');
-    expect(output?.reason).toMatch(/^konclave: /u);
-  });
-
-  it('reports a missing session identity instead of guessing a profile', async () => {
-    const output = (await runClaudeCommand({
-      environment: {},
-      moduleDir: '/plugin/server',
-      platform: 'linux',
-      hookInput: expansion('status'),
-      connect: vi.fn(),
-    })) as { reason?: string };
-    expect(output.reason).toContain('CLAUDE_CODE_SESSION_ID');
+    const runner = createClaudeCommandRunner({ client: unavailableServiceClient('unavailable') });
+    const output = await runner.expansion(expansion('status'));
+    expect(output.reason).toMatch(/^konclave: .*unavailable/u);
+    const help = await runner.expansion(expansion('help'));
+    expect(help.reason).toContain('Konclave commands');
   });
 });

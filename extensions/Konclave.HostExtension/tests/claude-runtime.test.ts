@@ -220,6 +220,45 @@ describe('startClaudeCodeServer', () => {
     });
   });
 
+  it.each([
+    ['connected', async () => fakeClient()],
+    [
+      'degraded',
+      async () => {
+        throw new Error('down');
+      },
+    ],
+  ])('answers /konclave from the hook and refuses the model (%s)', async (_label, connect) => {
+    const { base, written } = options({ connect });
+    const running = await startClaudeCodeServer(base);
+    const args = {
+      command_name: 'konclave:konclave',
+      command_args: 'help',
+      command_source: 'plugin',
+    };
+    await callTool(running, 8, hookToolNames.command, args);
+    await running.server.handleLine(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 9,
+        method: 'tools/call',
+        params: {
+          name: hookToolNames.command,
+          arguments: args,
+          _meta: { 'claudecode/toolUseId': 'toolu_model' },
+        },
+      }),
+    );
+    const hookReply = written.find((message) => message.id === 8) as {
+      result: { structuredContent: { decision: string; reason: string } };
+    };
+    expect(hookReply.result.structuredContent.decision).toBe('block');
+    expect(hookReply.result.structuredContent.reason).toContain('Konclave commands');
+    expect(written.find((message) => message.id === 9)).toMatchObject({
+      result: { isError: true },
+    });
+  });
+
   it('forwards a tool call to the operation of the same name', async () => {
     const client = fakeClient();
     const { base, written } = options({ connect: async () => client });

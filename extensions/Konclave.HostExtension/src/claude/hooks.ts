@@ -16,6 +16,7 @@ export const hookToolNames = {
   prompt: 'konclave_hook_prompt',
   preTool: 'konclave_hook_pre_tool',
   stop: 'konclave_hook_stop',
+  command: 'konclave_hook_command',
 } as const;
 
 const channelOpening = '<channel source="';
