@@ -663,8 +663,9 @@ jobs:
           finally {
             Pop-Location
           }
-          # Both plugin bundles are built from the same extension package, so they share
-          # its production dependency SBOM under their own component names.
+          # Both plugin bundles come from one extension package and reuse its production
+          # dependency SBOM, so each lists every package dependency even when its bundle
+          # does not include it (the Claude Code bundle omits the Copilot SDK).
           $pluginComponents = @{
             'konclave-agent-plugin' = 'konclave-copilot-plugin'
             'konclave-claude-plugin' = 'konclave-claude-plugin'
