@@ -35,17 +35,50 @@ export function createClaudeCommandRunner(
   options: ClaudeCommandRunnerOptions,
 ): ClaudeCommandRunner {
   const handoffMilliseconds = options.handoffMilliseconds ?? defaultHandoffMilliseconds;
-  let lines: string[] = [];
+  // Each run writes to its own buffer, so a handed-off command's later output is never
+  // interleaved with another command's output.
+  let current: string[] = [];
+  const background = new Set<{ readonly lines: string[]; finished: boolean }>();
   const [command] = createKonclaveCommands({
     ...options.commandDependencies,
     client: options.client,
     output: {
       write(line) {
-        lines.push(line);
+        current.push(line);
       },
     },
     terminalInteractive: () => false,
   });
+
+  const run = async (
+    handler: NonNullable<typeof command>['handler'],
+    commandArgs: string,
+  ): Promise<{ lines: string[]; done: boolean }> => {
+    const lines: string[] = [];
+    current = lines;
+    const finished = handler({
+      args: commandArgs,
+      command: `/konclave ${commandArgs}`.trim(),
+      commandName: 'konclave',
+      sessionId: '',
+    }).then(() => true);
+    let timer: NodeJS.Timeout | undefined;
+    const handedOff = new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), handoffMilliseconds);
+    });
+    const done = await Promise.race([finished, handedOff]);
+    clearTimeout(timer);
+    if (!done) {
+      const handedOffLines = lines.splice(0);
+      const pending = { lines, finished: false };
+      background.add(pending);
+      void finished.then(() => {
+        pending.finished = true;
+      });
+      return { lines: handedOffLines, done };
+    }
+    return { lines, done };
+  };
 
   return {
     async expansion(args) {
@@ -56,36 +89,31 @@ export function createClaudeCommandRunner(
       ) {
         return {};
       }
-      const commandArgs = typeof args.command_args === 'string' ? args.command_args.trim() : '';
-      const earlier = lines;
-      lines = [];
-      const finished = command
-        .handler({
-          args: commandArgs,
-          command: `/konclave ${commandArgs}`.trim(),
-          commandName: 'konclave',
-          sessionId: '',
-        })
-        .then(() => true);
-      let timer: NodeJS.Timeout | undefined;
-      const handedOff = new Promise<false>((resolve) => {
-        timer = setTimeout(() => resolve(false), handoffMilliseconds);
-      });
-      const done = await Promise.race([finished, handedOff]);
-      clearTimeout(timer);
-      const output = [
-        ...(earlier.length > 0
-          ? ['Output from an earlier /konclave command:', ...earlier, '']
-          : []),
-        ...lines,
-        ...(done
-          ? []
-          : [
-              'konclave: still running; its remaining output appears with your next /konclave command.',
-            ]),
-      ];
-      lines = [];
-      return blockedExpansion(output.join('\n'));
+      const earlier: string[] = [];
+      for (const pending of background) {
+        if (pending.finished) {
+          background.delete(pending);
+        }
+        if (pending.lines.length > 0) {
+          earlier.push(
+            pending.finished
+              ? 'Output from an earlier /konclave command, now finished:'
+              : 'Output so far from an earlier /konclave command, still running:',
+            ...pending.lines.splice(0),
+            '',
+          );
+        }
+      }
+      const result = await run(
+        command.handler,
+        typeof args.command_args === 'string' ? args.command_args.trim() : '',
+      );
+      return blockedExpansion(
+        [...earlier, ...result.lines].join('\n'),
+        result.done
+          ? undefined
+          : 'konclave: still running; its remaining output appears with your next /konclave command.',
+      );
     },
   };
 }
@@ -104,9 +132,13 @@ export function unavailableServiceClient(profile: string): LocalServiceClient {
   };
 }
 
-function blockedExpansion(text: string): Record<string, unknown> {
-  const reason =
-    text.length > maxReasonCharacters ? `${text.slice(0, maxReasonCharacters)}\n…` : text;
+function blockedExpansion(text: string, notice?: string): Record<string, unknown> {
+  // Keep the newest output when truncating: it holds the current state of the command.
+  const body =
+    text.length > maxReasonCharacters
+      ? `…\n${text.slice(text.length - maxReasonCharacters)}`
+      : text;
+  const reason = [body, notice].filter((part) => part).join('\n');
   return {
     decision: 'block',
     reason: reason || 'konclave: done',

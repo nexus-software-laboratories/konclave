@@ -23,8 +23,6 @@ import {
   unwrapChannelPrompt,
 } from './hooks.js';
 import { createMcpServer, type McpServer, type McpTool } from './mcp-server.js';
-
-/** Environment variable through which Claude Code names the session a server serves. */
 import {
   createClaudeCommandRunner,
   modelToolUseMetaKey,
@@ -32,6 +30,7 @@ import {
   type ClaudeCommandRunner,
 } from './commands.js';
 
+/** Environment variable through which Claude Code names the session a server serves. */
 export const claudeCodeSessionVariable = 'CLAUDE_CODE_SESSION_ID';
 
 // Domain-separated so a Claude Code session can never derive the same profile as a

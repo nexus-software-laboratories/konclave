@@ -69,11 +69,11 @@ describe('Claude Code /konclave command runner', () => {
       handoffMilliseconds: 10,
     });
     const first = await runner.expansion(expansion('identity'));
-    expect(first.reason).toContain('still running');
+    expect(String(first.reason).endsWith('appears with your next /konclave command.')).toBe(true);
     release();
     await new Promise((resolve) => setTimeout(resolve, 0));
     const second = await runner.expansion(expansion('help'));
-    expect(second.reason).toContain('Output from an earlier /konclave command:');
+    expect(second.reason).toContain('Output from an earlier /konclave command, now finished:');
     expect(second.reason).toContain('cd'.repeat(32));
   });
 

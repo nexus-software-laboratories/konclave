@@ -132,7 +132,8 @@ A command never involves the model:
   tool surface even when plugin hooks are disabled.
 - A command still running after a few seconds, such as pairing that waits for the
   other device, keeps running in the server. The output so far is shown now; the rest
-  is shown with the next `/konclave` command.
+  is shown, labeled, with the next `/konclave` command, and is lost if the session
+  ends first.
 
 With hooks disabled, `/konclave` does not run and the skill's body tells the model to
 take no action. Claude Code prefixes the output with a fixed line saying a hook
