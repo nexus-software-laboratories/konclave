@@ -6,7 +6,7 @@
 //! or invalid file leaves discovery off, which is the state of every installation that
 //! has not run the discovery setup step.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -16,9 +16,10 @@ use std::time::Instant;
 use KonclaveCryptographicCore::fill_random;
 use KonclaveDomainCore::DeviceId;
 use KonclaveLocalDiscovery::{
-    AutoAcceptPolicy, AutoAcceptScope, DiscoveryError, EffectivePolicy, OfferDecision, OfferError,
-    OfferId, OfferSecret, OfferSummary, Roster, RosterEntry, RosterError, RosterHandle, RosterView,
-    SessionLabel, SessionState, Timestamp, WorkspaceKey, authorize_discovery, decide_offer,
+    DiscoveryError, DiscoverySettings, EffectivePolicy, MAX_SETTINGS_BYTES, OfferDecision,
+    OfferError, OfferId, OfferSecret, OfferSummary, Roster, RosterEntry, RosterError, RosterHandle,
+    RosterView, SessionLabel, SessionState, Timestamp, WorkspaceKey, authorize_discovery,
+    decide_offer, harness_name,
 };
 use KonclaveLocalServiceTransport::{
     AuthorizationEvidenceKind, AuthorizationEvidenceSet, AuthorizationPolicy, HarnessKind,
@@ -31,98 +32,7 @@ use zeroize::Zeroizing;
 use crate::mcp::{StdioServer, encode_hex};
 use crate::profile_runtime::ProfileServices;
 
-pub(crate) const SETTINGS_FILE_NAME: &str = "local-discovery.json";
-const SETTINGS_SCHEMA_VERSION: u32 = 1;
-const MAX_SETTINGS_BYTES: u64 = 16 * 1024;
-const MAX_SCOPE_VALUES: usize = 32;
-
-/// The installation's discovery switch and `local-auto-accept` policy.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct DiscoverySettings {
-    pub(crate) enabled: bool,
-    pub(crate) auto_accept: AutoAcceptPolicy,
-}
-
-impl DiscoverySettings {
-    const fn disabled() -> Self {
-        Self {
-            enabled: false,
-            auto_accept: AutoAcceptPolicy {
-                enabled: false,
-                scope: AutoAcceptScope::All,
-            },
-        }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct SettingsDocument {
-    schema_version: u32,
-    enabled: bool,
-    auto_accept: AutoAcceptDocument,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct AutoAcceptDocument {
-    enabled: bool,
-    scope: String,
-    #[serde(default)]
-    values: Vec<String>,
-}
-
-/// Parses a settings document, rejecting anything not exactly understood.
-pub(crate) fn parse_settings(bytes: &[u8]) -> Option<DiscoverySettings> {
-    let document: SettingsDocument = serde_json::from_slice(bytes).ok()?;
-    if document.schema_version != SETTINGS_SCHEMA_VERSION
-        || document.auto_accept.values.len() > MAX_SCOPE_VALUES
-    {
-        return None;
-    }
-    let values = document.auto_accept.values;
-    let scope = match document.auto_accept.scope.as_str() {
-        "all" if values.is_empty() => AutoAcceptScope::All,
-        "harnesses" if !values.is_empty() => AutoAcceptScope::Harnesses(
-            values
-                .iter()
-                .map(|value| parse_harness(value))
-                .collect::<Option<BTreeSet<_>>>()?,
-        ),
-        "workspaces" if !values.is_empty() => AutoAcceptScope::Workspaces(
-            values
-                .iter()
-                .map(|value| WorkspaceKey::new(value).ok())
-                .collect::<Option<BTreeSet<_>>>()?,
-        ),
-        _ => return None,
-    };
-    Some(DiscoverySettings {
-        enabled: document.enabled,
-        auto_accept: AutoAcceptPolicy {
-            enabled: document.auto_accept.enabled,
-            scope,
-        },
-    })
-}
-
-pub(crate) fn parse_harness(value: &str) -> Option<HarnessKind> {
-    match value {
-        "copilot" => Some(HarnessKind::Copilot),
-        "claude-code" => Some(HarnessKind::ClaudeCode),
-        "codex" => Some(HarnessKind::Codex),
-        _ => None,
-    }
-}
-
-pub(crate) const fn harness_name(harness: HarnessKind) -> &'static str {
-    match harness {
-        HarnessKind::Copilot => "copilot",
-        HarnessKind::ClaudeCode => "claude-code",
-        HarnessKind::Codex => "codex",
-        _ => "other",
-    }
-}
+pub(crate) use KonclaveLocalDiscovery::SETTINGS_FILE_NAME;
 
 fn read_settings(path: &Path) -> DiscoverySettings {
     let Ok(file) = File::open(path) else {
@@ -137,7 +47,7 @@ fn read_settings(path: &Path) -> DiscoverySettings {
     {
         return DiscoverySettings::disabled();
     }
-    parse_settings(&bytes).unwrap_or_else(DiscoverySettings::disabled)
+    DiscoverySettings::parse(&bytes).unwrap_or_else(DiscoverySettings::disabled)
 }
 
 /// Maps the installation's authorization policy onto the discovery trust boundary.
@@ -491,7 +401,7 @@ fn encode(value: &serde_json::Value) -> Result<Vec<u8>, String> {
 fn view_json(view: &RosterView, now: Timestamp) -> serde_json::Value {
     json!({
         "handle": view.handle.to_hex(),
-        "harness": harness_name(view.harness),
+        "harness": harness_name(view.harness).unwrap_or("other"),
         "label": view.label.as_str(),
         "state": match view.state {
             SessionState::Busy => "busy",
@@ -725,42 +635,12 @@ async fn cancel_pairing(handler: &StdioServer, pairing_id: &serde_json::Value) {
 
 #[cfg(test)]
 mod tests {
+    use KonclaveLocalDiscovery::AutoAcceptPolicy;
+
     use super::*;
 
     fn device(byte: u8) -> DeviceId {
         DeviceId::from_bytes([byte; 32])
-    }
-
-    #[test]
-    fn settings_documents_parse_exactly() {
-        let all =
-            br#"{"schemaVersion":1,"enabled":true,"autoAccept":{"enabled":true,"scope":"all"}}"#;
-        assert_eq!(
-            parse_settings(all),
-            Some(DiscoverySettings {
-                enabled: true,
-                auto_accept: AutoAcceptPolicy::default(),
-            })
-        );
-        let harnesses = br#"{"schemaVersion":1,"enabled":true,"autoAccept":{"enabled":true,"scope":"harnesses","values":["claude-code"]}}"#;
-        assert_eq!(
-            parse_settings(harnesses).unwrap().auto_accept.scope,
-            AutoAcceptScope::Harnesses(BTreeSet::from([HarnessKind::ClaudeCode]))
-        );
-        let workspaces = br#"{"schemaVersion":1,"enabled":false,"autoAccept":{"enabled":false,"scope":"workspaces","values":["/work"]}}"#;
-        assert!(!parse_settings(workspaces).unwrap().enabled);
-        for invalid in [
-            &br#"{"schemaVersion":2,"enabled":true,"autoAccept":{"enabled":true,"scope":"all"}}"#[..],
-            br#"{"schemaVersion":1,"enabled":true,"autoAccept":{"enabled":true,"scope":"all","values":["copilot"]}}"#,
-            br#"{"schemaVersion":1,"enabled":true,"autoAccept":{"enabled":true,"scope":"harnesses"}}"#,
-            br#"{"schemaVersion":1,"enabled":true,"autoAccept":{"enabled":true,"scope":"harnesses","values":["generic"]}}"#,
-            br#"{"schemaVersion":1,"enabled":true,"autoAccept":{"enabled":true,"scope":"other"}}"#,
-            br#"{"schemaVersion":1,"enabled":true,"autoAccept":{"enabled":true,"scope":"all"},"extra":1}"#,
-            br#"{"schemaVersion":1,"enabled":true}"#,
-            b"not json",
-        ] {
-            assert_eq!(parse_settings(invalid), None, "{}", String::from_utf8_lossy(invalid));
-        }
     }
 
     #[test]

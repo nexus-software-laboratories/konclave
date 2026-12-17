@@ -354,6 +354,42 @@ command is idempotent and does not repeat enrollment when the credential is alre
 valid; a conflicting endpoint, policy, custody source, or existing file fails without
 replacement.
 
+Under `AccountTrusted`, `init` then runs two setup steps for same-installation
+session discovery ([ADR 0036](../adr/adr-0036-same-installation-session-discovery.md)).
+Each step prompts when standard input is a terminal; pressing Enter keeps its default.
+
+- **Local session discovery** lets this installation's Copilot and Claude Code
+  sessions find each other by name. Every session of the account can see each
+  discoverable session's name, harness, and busy state. Nothing leaves the computer,
+  and each session can opt out. The default is on.
+- **`local-auto-accept`** accepts a connection offer from another session of this
+  installation without asking. It grants conversation membership only, never
+  permission to work. The default is on for every session; answer `narrow` to limit
+  it to harness kinds or working directories.
+
+Noninteractive setup uses flags instead:
+
+```shell
+<install-root>/bin/konclave init --relay-endpoint https://relay.example.com \
+  --authorization-policy account-trusted \
+  --local-discovery on \
+  --local-auto-accept on \
+  --auto-accept-harness claude-code --auto-accept-harness copilot
+```
+
+`--auto-accept-workspace <directory>` narrows by working directory instead; the
+directory must match a session's working directory exactly. `--local-auto-accept on`
+without a narrowing flag applies to every session, and `--local-auto-accept off`
+requires an explicit accept for every offer. Contradictory choices, such as
+auto-accept options with `--local-discovery off`, fail before anything is installed.
+
+A recorded choice is kept when `init` runs again unless a flag changes it. An
+installation created before these steps keeps discovery off until the operator
+chooses: its prompt defaults to off, and without a terminal nothing is recorded. A
+new installation without a terminal gets both defaults. The choices are recorded in
+`local-discovery.json` beside the service configuration; the service reads it for
+each discovery operation, so a change applies without a restart.
+
 The Copilot client checks the grant bound to each command and delivery connection
 before reusing it. An expired connection is replaced through the configured evidence
 flow, even when the other connection already renewed its grant. Renewal does not

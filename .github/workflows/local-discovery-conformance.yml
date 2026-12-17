@@ -71,6 +71,7 @@ jobs:
           cargo fmt \
             --package KonclaveLocalDiscovery \
             --package KonclaveLocalDaemon \
+            --package KonclaveCommandLine \
             -- \
             --check
           cargo test --locked --package KonclaveLocalDiscovery
@@ -79,6 +80,10 @@ jobs:
             --package KonclaveLocalDaemon \
             --lib \
             local_discovery
+          cargo test \
+            --locked \
+            --package KonclaveCommandLine \
+            discovery_setup
           cargo clippy \
             --locked \
             --package KonclaveLocalDiscovery \

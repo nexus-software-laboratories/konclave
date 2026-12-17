@@ -1,5 +1,6 @@
 mod authorization;
 mod cli;
+mod discovery_setup;
 mod doctor;
 mod encoding;
 mod init;
