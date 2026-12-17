@@ -349,6 +349,56 @@ describe('Copilot collaboration policy gate', () => {
     });
   });
 
+  it('reserves the reply evaluation so concurrent sends cannot both be authorized', async () => {
+    let resolveEvaluation: (value: unknown) => void = () => undefined;
+    const request = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveEvaluation = resolve;
+        }),
+    );
+    const gate = createCopilotPolicyGate(client(request));
+    activateGate(gate);
+    const send = (messageId: string) =>
+      gate.hooks.onPreToolUse?.(
+        hookInput('send_message', {
+          conversation_id: conversation,
+          message_id: messageId,
+          text: 'reply',
+        }),
+        { sessionId: 'session' },
+      );
+    const first = send('44'.repeat(16));
+    const second = await send('45'.repeat(16));
+    expect(second).toMatchObject({ permissionDecision: 'deny' });
+    expect(gate.lastDecision).toBe('send_authorization_pending');
+    resolveEvaluation({ decision: 'allow', authorization: 'aa'.repeat(16) });
+    await expect(first).resolves.toMatchObject({ modifiedArgs: expect.any(Object) });
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+  it('drops an unused reply authorization at the next turn boundary', async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValue({ decision: 'allow', authorization: 'aa'.repeat(16) });
+    const gate = createCopilotPolicyGate(client(request));
+    const reply = () =>
+      gate.hooks.onPreToolUse?.(
+        hookInput('send_message', {
+          conversation_id: conversation,
+          message_id: '44'.repeat(16),
+          text: 'reply',
+        }),
+        { sessionId: 'session' },
+      );
+    activateGate(gate);
+    await expect(reply()).resolves.toMatchObject({ modifiedArgs: expect.any(Object) });
+    gate.clear();
+    activateGate(gate);
+    await expect(reply()).resolves.toMatchObject({ modifiedArgs: expect.any(Object) });
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps terminal delivery out of model turns', async () => {
     const request = vi.fn();
     const gate = createCopilotPolicyGate(client(request));

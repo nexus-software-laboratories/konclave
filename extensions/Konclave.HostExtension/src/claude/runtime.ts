@@ -11,6 +11,7 @@ import { createLocalServiceDeliveryChannel } from '../service/delivery.js';
 import {
   coordinatorTurnCallbacks,
   createCopilotPolicyGate,
+  type CoordinatorTurnCallbacks,
   type CopilotPolicyGate,
 } from '../service/policy-enforcement.js';
 import { createKonclaveToolInvokers } from '../service/tools.js';
@@ -67,6 +68,8 @@ export interface ClaudeCodeDeliveryInput {
   readonly session: DeliverySession;
   readonly gate: CopilotPolicyGate;
   readonly diagnostics: ClaudeCodeDiagnostics;
+  /** Called once when an authorized prompt never reached the conversation. */
+  onUndelivered(): void;
 }
 
 export interface ClaudeCodeServerOptions {
@@ -127,6 +130,32 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/**
+ * Binds the policy gate to the coordinator for Claude Code.
+ *
+ * Claude Code never acknowledges a channel event, so a turn whose prompt did not
+ * start has no acceptance evidence. Refusing completion makes the coordinator
+ * release the event rather than acknowledge it.
+ */
+export function claudeTurnCallbacks(
+  gate: CopilotPolicyGate,
+  onUndelivered: () => void,
+): CoordinatorTurnCallbacks {
+  const callbacks = coordinatorTurnCallbacks(gate);
+  return {
+    ...callbacks,
+    completeAuthorizedTurn(authorization) {
+      if (!gate.canCompleteTurn(authorization)) {
+        onUndelivered();
+        return Promise.reject(
+          new Error('the channel prompt did not start; channels may not be enabled'),
+        );
+      }
+      return callbacks.completeAuthorizedTurn(authorization);
+    },
+  };
+}
+
 /** Starts claiming from the shared service and delivering through the channel. */
 export function startServiceDelivery(input: ClaudeCodeDeliveryInput): ClaudeCodeDelivery {
   const channel = createLocalServiceDeliveryChannel(input.client);
@@ -134,7 +163,7 @@ export function startServiceDelivery(input: ClaudeCodeDeliveryInput): ClaudeCode
     channel,
     session: input.session,
     diagnostics: input.diagnostics,
-    ...coordinatorTurnCallbacks(input.gate),
+    ...claudeTurnCallbacks(input.gate, input.onUndelivered),
   });
   const runtime = startDeliveryRuntime({ channel, coordinator, diagnostics: input.diagnostics });
   void runtime.completed.catch((error: unknown) => {
@@ -170,7 +199,6 @@ const degradedHookTools: McpTool[] = Object.values(hookToolNames).map((name) => 
 interface ConnectedSession {
   readonly tools: McpTool[];
   attach(server: McpServer): void;
-  onNotification(method: string): void;
   stop(): void;
 }
 
@@ -185,6 +213,33 @@ function createConnectedSession(
   // the reply reference it would have injected is held here and applied when the
   // matching send arrives.
   let stagedReplyReference: string | null = null;
+  let disabled = false;
+
+  // Delivery starts only once a prompt hook has run, proving the hooks that gate
+  // delivered turns are live; without them no event is ever pushed.
+  const armDelivery = (): ClaudeCodeDelivery | null => {
+    if (delivery || disabled || !server) {
+      return delivery;
+    }
+    delivery = (options.startDelivery ?? startServiceDelivery)({
+      client,
+      session,
+      gate,
+      diagnostics: options.diagnostics,
+      onUndelivered() {
+        if (disabled) {
+          return;
+        }
+        disabled = true;
+        options.diagnostics.error(
+          'Konclave stopped automatic delivery for this session because a channel prompt ' +
+            'did not start. Restart Claude Code with the Konclave channel enabled.',
+        );
+        delivery?.stop();
+      },
+    });
+    return delivery;
+  };
 
   const prepareArguments = (operation: string, args: unknown): unknown => {
     if (isRecord(args) && collaborationAuthorizationArgument in args) {
@@ -220,10 +275,11 @@ function createConnectedSession(
       description: hookToolDescription,
       inputSchema: hookSchema,
       invoke(args) {
+        stagedReplyReference = null;
         if (typeof args.prompt === 'string') {
           gate.observePrompt(unwrapChannelPrompt(args.prompt) ?? args.prompt);
         }
-        delivery?.markActive();
+        armDelivery()?.markActive();
         return hookResult({});
       },
     },
@@ -274,6 +330,7 @@ function createConnectedSession(
       description: hookToolDescription,
       inputSchema: hookSchema,
       invoke() {
+        stagedReplyReference = null;
         delivery?.markIdle();
         return hookResult({});
       },
@@ -294,19 +351,9 @@ function createConnectedSession(
     tools: [...serviceTools, ...hookTools],
     attach(attached) {
       server = attached;
-      delivery = (options.startDelivery ?? startServiceDelivery)({
-        client,
-        session,
-        gate,
-        diagnostics: options.diagnostics,
-      });
-    },
-    onNotification(method) {
-      if (method === 'notifications/initialized') {
-        delivery?.markIdle();
-      }
     },
     stop() {
+      disabled = true;
       delivery?.stop();
     },
   };
@@ -346,7 +393,6 @@ export async function startClaudeCodeServer(
     tools: connected?.tools ?? degradedHookTools,
     channel: connected !== null,
     write: options.write,
-    onNotification: (method) => connected?.onNotification(method),
   });
   connected?.attach(server);
   const connectedClient = client;

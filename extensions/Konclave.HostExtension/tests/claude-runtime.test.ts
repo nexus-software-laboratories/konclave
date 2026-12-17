@@ -8,6 +8,7 @@ import {
   connectedInstructions,
   degradedInstructions,
   deriveClaudeCodeProfileId,
+  claudeTurnCallbacks,
   startClaudeCodeServer,
   startServiceDelivery,
   type ClaudeCodeServerOptions,
@@ -134,13 +135,22 @@ describe('startClaudeCodeServer', () => {
     ]);
   });
 
-  it('delivers through the channel and tracks session activity from hooks', async () => {
-    const { base, written, delivery } = options();
+  it('starts delivery only after a prompt hook proves the hooks are live', async () => {
+    const startDelivery = vi.fn();
+    const { base } = options({ startDelivery });
     const running = await startClaudeCodeServer(base);
     await running.server.handleLine(
       JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
     );
-    expect(delivery.markIdle).toHaveBeenCalledOnce();
+    await callTool(running, 5, hookToolNames.stop, {});
+    expect(startDelivery).not.toHaveBeenCalled();
+  });
+
+  it('delivers through the channel and tracks session activity from hooks', async () => {
+    const { base, written, delivery } = options();
+    const running = await startClaudeCodeServer(base);
+    await callTool(running, 4, hookToolNames.prompt, { prompt: 'first' });
+    expect(delivery.markActive).toHaveBeenCalledOnce();
 
     const sessionId = await delivery.input?.session.send({
       prompt: 'Konclave delivered 1 event',
@@ -154,12 +164,31 @@ describe('startClaudeCodeServer', () => {
     });
 
     await callTool(running, 6, hookToolNames.prompt, { prompt: 'hello' });
-    expect(delivery.markActive).toHaveBeenCalledOnce();
+    expect(delivery.markActive).toHaveBeenCalledTimes(2);
     await callTool(running, 7, hookToolNames.stop, {});
-    expect(delivery.markIdle).toHaveBeenCalledTimes(2);
+    expect(delivery.markIdle).toHaveBeenCalledOnce();
 
     await running.shutdown();
     expect(delivery.stop).toHaveBeenCalledOnce();
+  });
+
+  it('stops delivering for the session after an undelivered turn', async () => {
+    const startDelivery = vi.fn();
+    const { base, errors, delivery } = options();
+    const running = await startClaudeCodeServer({
+      ...base,
+      startDelivery: (input) => {
+        startDelivery();
+        return base.startDelivery?.(input) ?? delivery;
+      },
+    });
+    await callTool(running, 4, hookToolNames.prompt, { prompt: 'first' });
+    delivery.input?.onUndelivered();
+    delivery.input?.onUndelivered();
+    expect(delivery.stop).toHaveBeenCalledOnce();
+    expect(errors).toEqual([expect.stringContaining('stopped automatic delivery')]);
+    await callTool(running, 5, hookToolNames.prompt, { prompt: 'again' });
+    expect(startDelivery).toHaveBeenCalledOnce();
   });
 
   it('leaves tools to native permissions outside a collaboration turn', async () => {
@@ -309,6 +338,7 @@ describe('startClaudeCodeServer', () => {
       const client = fakeClient({ request });
       const harnessOptions = options({ connect: async () => client });
       const running = await startClaudeCodeServer(harnessOptions.base);
+      await callTool(running, 19, hookToolNames.prompt, { prompt: 'arm' });
       harnessOptions.delivery.input?.gate.activate({
         conversation,
         policyDigest: '22'.repeat(32),
@@ -404,11 +434,52 @@ describe('startServiceDelivery', () => {
         clear: vi.fn(),
       } as unknown as ClaudeCodeDeliveryInput['gate'],
       diagnostics: { error: (message) => errors.push(message) },
+      onUndelivered: vi.fn(),
     });
     delivery.markActive();
     delivery.markIdle();
     await new Promise((resolve) => setTimeout(resolve, 20));
     delivery.stop();
     expect(client.request).toHaveBeenCalled();
+  });
+});
+
+describe('claudeTurnCallbacks', () => {
+  const authorization = {
+    conversation: '11'.repeat(32),
+    policyDigest: '22'.repeat(32),
+    policyName: 'contract-alignment',
+    requestMessageId: '66'.repeat(16),
+    attempt: 1,
+    turnToken: '33'.repeat(16),
+  };
+
+  function gate(started: boolean) {
+    return {
+      authorizeTurn: vi.fn(async () => null),
+      completeTurn: vi.fn(async () => 'completed-response' as const),
+      canCompleteTurn: vi.fn(() => started),
+      activate: vi.fn(),
+      clear: vi.fn(),
+    } as unknown as ClaudeCodeDeliveryInput['gate'];
+  }
+
+  it('completes a turn whose prompt started', async () => {
+    const started = gate(true);
+    const onUndelivered = vi.fn();
+    await expect(
+      claudeTurnCallbacks(started, onUndelivered).completeAuthorizedTurn(authorization),
+    ).resolves.toBe('completed-response');
+    expect(onUndelivered).not.toHaveBeenCalled();
+  });
+
+  it('refuses to complete a turn whose prompt never started', async () => {
+    const unstarted = gate(false);
+    const onUndelivered = vi.fn();
+    await expect(
+      claudeTurnCallbacks(unstarted, onUndelivered).completeAuthorizedTurn(authorization),
+    ).rejects.toThrow('did not start');
+    expect(onUndelivered).toHaveBeenCalledOnce();
+    expect(unstarted.completeTurn).not.toHaveBeenCalled();
   });
 });

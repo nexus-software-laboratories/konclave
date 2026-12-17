@@ -39,8 +39,9 @@ claude --plugin-dir <repository>/extensions/Konclave.HostExtension/build/claude-
 
 Channels are a Claude Code research preview. Until the plugin is on the channel
 allowlist, automatic delivery needs `--dangerously-load-development-channels`
-naming the plugin's channel; without it the tools still work, but requests are not
-pushed into the session.
+naming the plugin's channel. Without it the tools still work; the first authorized
+request whose prompt does not start is released, not acknowledged, and automatic
+delivery stops for that session (see [delivery](#delivery)).
 
 The session requires an initialized installation (see
 [installation](../distribution/installation.md)). Claude Code lists the tools as
@@ -77,11 +78,16 @@ design. The plugin reuses the Copilot delivery coordinator unchanged:
 - A directed request to this device, or an answer to its own request, starts a turn
   only when the active collaboration policy authorizes it. The server pushes the
   framed request as one `notifications/claude/channel` event.
+- Claiming starts only after the first `UserPromptSubmit` hook call reaches the
+  server, which proves the hooks that gate delivered turns are running. If plugin
+  hooks are disabled, nothing is ever delivered.
 - Claude Code does not acknowledge channel events. A `UserPromptSubmit` hook
   passes the submitted prompt to the server; the turn becomes active only when that
   prompt carries the current turn token in its trusted header. An authorized turn
-  that does not start before its deadline is completed and its event settled by
-  the coordinator, exactly as for Copilot.
+  whose prompt does not start before its deadline has no acceptance evidence: the
+  plugin refuses to complete it, so the coordinator releases the event for later
+  delivery instead of acknowledging it, and automatic delivery stops for the rest of
+  the session.
 - A `Stop` hook marks the session idle, which completes the active turn and lets
   the next event be delivered.
 

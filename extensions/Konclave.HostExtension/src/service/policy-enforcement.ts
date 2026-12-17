@@ -310,6 +310,7 @@ export function createCopilotPolicyGate(
   let pending: CollaborationTurnAuthorization | null = null;
   let delayed: CollaborationTurnAuthorization | null = null;
   let pendingSendAuthorization: PendingSendAuthorization | null = null;
+  let sendEvaluationInFlight = false;
   let lastDecision: string | null = null;
   const deny = (reason: string, message: string) => {
     lastDecision = reason;
@@ -322,6 +323,7 @@ export function createCopilotPolicyGate(
   const gate: CopilotPolicyGate = {
     hooks: {
       async onPreToolUse(input, invocation) {
+        let reservedSendEvaluation = false;
         const turn = active;
         if (!turn) {
           lastDecision = 'turn_inactive';
@@ -372,11 +374,20 @@ export function createCopilotPolicyGate(
           if (action.action === 'conversation.reply' && sendArguments === null) {
             return deny('send_arguments_malformed', 'Konclave send arguments are malformed.');
           }
-          if (pendingSendAuthorization !== null) {
+          if (
+            pendingSendAuthorization !== null ||
+            (action.action === 'conversation.reply' && sendEvaluationInFlight)
+          ) {
             return deny(
               'send_authorization_pending',
               'Konclave already authorized one reply for this collaboration turn.',
             );
+          }
+          // Reserved before the await so concurrent pre-tool hooks cannot both obtain
+          // a reply authorization.
+          if (action.action === 'conversation.reply') {
+            sendEvaluationInFlight = true;
+            reservedSendEvaluation = true;
           }
           const result = parseActionDecision(
             await client.request(collaborationOperations.evaluateAction, {
@@ -452,6 +463,10 @@ export function createCopilotPolicyGate(
             'gate_unavailable',
             `Konclave policy evaluation was unavailable. ${formatLocalServiceFailure(error, 'tool_dispatch')}`,
           );
+        } finally {
+          if (reservedSendEvaluation) {
+            sendEvaluationInFlight = false;
+          }
         }
       },
       onPostToolUse(input) {
@@ -499,6 +514,7 @@ export function createCopilotPolicyGate(
       return active.authorization !== null && isSameTurn(active.authorization, authorization);
     },
     activate(authorization) {
+      pendingSendAuthorization = null;
       active = null;
       pending = authorization;
       delayed = null;
@@ -578,6 +594,7 @@ export function createCopilotPolicyGate(
       };
     },
     clear() {
+      pendingSendAuthorization = null;
       active = null;
       pending = null;
       delayed = null;
