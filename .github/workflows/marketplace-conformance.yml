@@ -6,11 +6,13 @@ on:
     types: [opened, synchronize, reopened]
     paths:
       - '.github/genesis-delivery.json'
+      - '.claude-plugin/**'
       - '.github/plugin/**'
       - '.github/workflows/marketplace-conformance.yml'
       - 'docs/distribution/**'
       - 'extensions/Konclave.HostExtension/**'
       - 'plugins/konclave/**'
+      - 'plugins/konclave-claude/**'
       - 'scripts/marketplace/**'
   workflow_dispatch:
 
@@ -128,6 +130,26 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             throw 'Marketplace source Release could not be downloaded.'
           }
+          # The Claude Code catalog exists only once a Release carrying its archive has
+          # been materialized; until then neither its bytes nor its inputs are required.
+          $claudeCatalog = Test-Path -LiteralPath '.claude-plugin/marketplace.json'
+          if ($claudeCatalog) {
+            gh release download $tag `
+              --repo $env:GITHUB_REPOSITORY `
+              --dir $releaseRoot `
+              --pattern "konclave-claude-$env:VERSION.zip" `
+              --pattern "konclave-claude-$env:VERSION.zip.intoto.jsonl"
+            if ($LASTEXITCODE -ne 0) {
+              throw 'Claude Code marketplace source could not be downloaded.'
+            }
+          }
+          elseif (
+            (Test-Path -LiteralPath 'plugins/konclave-claude') -or
+            (Test-Path -LiteralPath '.claude-plugin')
+          ) {
+            throw 'Claude Code marketplace files exist without their marketplace catalog.'
+          }
+          "claude=$($claudeCatalog.ToString().ToLowerInvariant())" >>$env:GITHUB_OUTPUT
           "root=$releaseRoot" >>$env:GITHUB_OUTPUT
           "source-commit=$($tagRef.object.sha)" >>$env:GITHUB_OUTPUT
       - name: Verify committed marketplace bytes
@@ -139,6 +161,14 @@ jobs:
             --output-root "$GITHUB_WORKSPACE" \
             --source-commit '${{ steps.release.outputs.source-commit }}' \
             --check
+          if [ '${{ steps.release.outputs.claude }}' = 'true' ]; then
+            node extensions/Konclave.HostExtension/scripts/materialize-marketplace.mjs \
+              --marketplace claude \
+              --release-directory '${{ steps.release.outputs.root }}' \
+              --output-root "$GITHUB_WORKSPACE" \
+              --source-commit '${{ steps.release.outputs.source-commit }}' \
+              --check
+          fi
           set +e
           marketplace_ref="$(
             git ls-remote \

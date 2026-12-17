@@ -128,8 +128,9 @@ Do not copy a native executable or create a `bin/` child under the extension.
 Each release also carries `konclave-claude-<version>.zip`, the Claude Code plugin
 (`.claude-plugin/plugin.json`, `server/claude-code.mjs`, and
 `skills/konclave/SKILL.md`) with its own provenance and SBOM. It needs the same
-installed native runtime. Until it is published through a marketplace, extract it
-and load it for one session with `claude --plugin-dir <extracted directory>`; see
+installed native runtime. The repository's Claude Code marketplace publishes the same
+bytes; an extracted archive also loads for one session with
+`claude --plugin-dir <extracted directory>`. See
 [the Claude Code plugin](../integrations/claude-code.md).
 
 ## Install the per-user runtime
