@@ -10,7 +10,12 @@ import {
   type DeliveredRole,
 } from '../adapter/session.js';
 import type { LocalServiceClient } from './client.js';
-import { deliveryOperations, serviceOperations, type ServiceStatusResult } from './operations.js';
+import {
+  deliveryOperations,
+  serviceOperations,
+  wakeOperations,
+  type ServiceStatusResult,
+} from './operations.js';
 
 const hex16 = /^[0-9a-f]{32}$/u;
 const hex32 = /^[0-9a-f]{64}$/u;
@@ -256,4 +261,23 @@ export function createLocalServiceDeliveryChannel(client: LocalServiceClient): A
       client.close();
     },
   };
+}
+
+/**
+ * Reads a conversation's operator wake mode from the shared service.
+ *
+ * @throws {Error} When the service refuses the request or returns a malformed mode.
+ */
+export async function readConversationWake(
+  client: LocalServiceClient,
+  conversation: string,
+): Promise<'requests' | 'all'> {
+  const result = await client.request(wakeOperations.get, { conversation_id: conversation });
+  const record = typeof result === 'object' && result !== null ? result : {};
+  const wake = 'wake' in record ? record.wake : undefined;
+  const deliveryEnabled = 'delivery_enabled' in record ? record.delivery_enabled : undefined;
+  if ((wake !== 'requests' && wake !== 'all') || typeof deliveryEnabled !== 'boolean') {
+    throw new Error('the local service wake mode is malformed');
+  }
+  return deliveryEnabled ? wake : 'requests';
 }

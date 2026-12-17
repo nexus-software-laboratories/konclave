@@ -7,7 +7,7 @@ import type { SessionHooks } from '@github/copilot-sdk';
 import type { DeliveryPrompt, DeliverySession } from './adapter/delivery.js';
 import { createDeliveryCoordinator, startDeliveryRuntime } from './adapter/runtime.js';
 import { formatLocalServiceFailure, type LocalServiceClient } from './service/client.js';
-import { createLocalServiceDeliveryChannel } from './service/delivery.js';
+import { createLocalServiceDeliveryChannel, readConversationWake } from './service/delivery.js';
 import { connectInstalledService } from './service/installed.js';
 import {
   coordinatorTurnCallbacks,
@@ -344,6 +344,7 @@ export async function bootExtension(
       session: deliverySession,
       diagnostics: options.diagnostics,
       ...coordinatorTurnCallbacks(policyGate),
+      wakeForConversation: (conversation) => readConversationWake(connectedClient, conversation),
     });
     const deliveryRuntime = startDeliveryRuntime({
       channel: deliveryChannel,

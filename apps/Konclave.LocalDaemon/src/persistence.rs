@@ -100,8 +100,24 @@ const REMOTE_EVENT_STATE_RECORD_SCOPE: u8 = 15;
 const REMOTE_EVENT_RECORD_VERSION: u8 = 1;
 const REMOTE_EVENT_HEAD_RECORD_VERSION: u8 = 1;
 const REMOTE_EVENT_HEAD_RECORD_SCOPE: u8 = 16;
-const REMOTE_EVENT_POLICY_RECORD_VERSION: u8 = 1;
+const REMOTE_EVENT_POLICY_RECORD_VERSION_V1: u8 = 1;
+const REMOTE_EVENT_POLICY_RECORD_VERSION: u8 = 2;
 const REMOTE_EVENT_POLICY_RECORD_SCOPE: u8 = 17;
+
+/// Whether ordinary messages in a conversation also wake the session.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ConversationWake {
+    /// Only policy-authorized requests and answers start turns.
+    Requests,
+    /// Ordinary messages also start a notification turn with no authority.
+    All,
+}
+
+#[derive(Clone, Copy)]
+struct AdapterDeliveryPolicy {
+    enabled: bool,
+    wake: ConversationWake,
+}
 const REMOTE_EVENT_FLOOR_RECORD_SCOPE: u8 = 18;
 const ACTIVE_CONVERSATION_RECORD_SCOPE: u8 = 19;
 const DERIVED_OPERATION_RECORD_CONTEXT_VERSION: &[u8] = b"operation-record-context-v2";
@@ -968,6 +984,38 @@ impl ProfileStore {
         conversation_id: ConversationId,
         enabled: bool,
     ) -> Result<(), ProfileStoreError> {
+        let current = self.adapter_delivery_policy(conversation_id)?;
+        self.write_adapter_delivery_policy(
+            conversation_id,
+            AdapterDeliveryPolicy { enabled, ..current },
+        )
+    }
+
+    /// Sets whether ordinary messages in one conversation also wake the session.
+    ///
+    /// The mode only adds a notification turn with no reply or work authority; it does
+    /// not unmute a muted conversation.
+    ///
+    /// # Errors
+    ///
+    /// Returns a missing-conversation or storage error.
+    pub(crate) fn set_conversation_wake(
+        &self,
+        conversation_id: ConversationId,
+        wake: ConversationWake,
+    ) -> Result<(), ProfileStoreError> {
+        let current = self.adapter_delivery_policy(conversation_id)?;
+        self.write_adapter_delivery_policy(
+            conversation_id,
+            AdapterDeliveryPolicy { wake, ..current },
+        )
+    }
+
+    fn write_adapter_delivery_policy(
+        &self,
+        conversation_id: ConversationId,
+        policy: AdapterDeliveryPolicy,
+    ) -> Result<(), ProfileStoreError> {
         let routing_id = self.conversation_routing_id(conversation_id)?;
         let blob = self.seal_operation_record(
             SecretRecordKind::RemoteEventDeliveryPolicy,
@@ -975,7 +1023,7 @@ impl ProfileStore {
             routing_id,
             REMOTE_EVENT_POLICY_RECORD_SCOPE,
             conversation_id.as_bytes(),
-            &encode_remote_event_delivery_policy(enabled),
+            &encode_remote_event_delivery_policy(policy),
         )?;
         let changed = self
             .lock()?
@@ -2802,9 +2850,29 @@ impl ProfileStore {
         &self,
         conversation_id: ConversationId,
     ) -> Result<bool, ProfileStoreError> {
+        Ok(self.adapter_delivery_policy(conversation_id)?.enabled)
+    }
+
+    /// Returns the conversation's wake mode; a conversation with no policy record
+    /// wakes only for authorized requests.
+    ///
+    /// # Errors
+    ///
+    /// Returns a missing-conversation, integrity, or storage error.
+    pub(crate) fn conversation_wake(
+        &self,
+        conversation_id: ConversationId,
+    ) -> Result<ConversationWake, ProfileStoreError> {
+        Ok(self.adapter_delivery_policy(conversation_id)?.wake)
+    }
+
+    fn adapter_delivery_policy(
+        &self,
+        conversation_id: ConversationId,
+    ) -> Result<AdapterDeliveryPolicy, ProfileStoreError> {
         let routing_id = self.conversation_routing_id(conversation_id)?;
         let connection = self.lock()?;
-        self.adapter_delivery_enabled_in(&connection, conversation_id, routing_id)
+        self.adapter_delivery_policy_in(&connection, conversation_id, routing_id)
     }
 
     fn adapter_delivery_enabled_in(
@@ -2813,6 +2881,17 @@ impl ProfileStore {
         conversation_id: ConversationId,
         routing_id: RoutingId,
     ) -> Result<bool, ProfileStoreError> {
+        Ok(self
+            .adapter_delivery_policy_in(connection, conversation_id, routing_id)?
+            .enabled)
+    }
+
+    fn adapter_delivery_policy_in(
+        &self,
+        connection: &Connection,
+        conversation_id: ConversationId,
+        routing_id: RoutingId,
+    ) -> Result<AdapterDeliveryPolicy, ProfileStoreError> {
         let length: Option<i64> = connection
             .query_row(
                 "SELECT length(sealed_adapter_delivery_policy)
@@ -2825,7 +2904,10 @@ impl ProfileStore {
             .map_err(|_| ProfileStoreError::Storage)?
             .ok_or(ProfileStoreError::ConversationNotFound)?;
         let Some(length) = length else {
-            return Ok(false);
+            return Ok(AdapterDeliveryPolicy {
+                enabled: false,
+                wake: ConversationWake::Requests,
+            });
         };
         validate_blob_length(length)?;
         let bytes: Vec<u8> = connection
@@ -3475,7 +3557,10 @@ impl ProfileStore {
                     routing_id,
                     REMOTE_EVENT_POLICY_RECORD_SCOPE,
                     conversation_id.as_bytes(),
-                    &encode_remote_event_delivery_policy(enabled),
+                    &encode_remote_event_delivery_policy(AdapterDeliveryPolicy {
+                        enabled,
+                        wake: ConversationWake::Requests,
+                    }),
                 )
             })
             .transpose()?;
@@ -10339,19 +10424,36 @@ fn decode_remote_event_head(bytes: &[u8]) -> Result<RemoteEventHead, ProfileStor
     })
 }
 
-fn encode_remote_event_delivery_policy(enabled: bool) -> [u8; 2] {
+fn encode_remote_event_delivery_policy(policy: AdapterDeliveryPolicy) -> [u8; 3] {
     [
         REMOTE_EVENT_POLICY_RECORD_VERSION,
-        if enabled { 1 } else { 0 },
+        u8::from(policy.enabled),
+        match policy.wake {
+            ConversationWake::Requests => 0,
+            ConversationWake::All => 1,
+        },
     ]
 }
 
-fn decode_remote_event_delivery_policy(bytes: &[u8]) -> Result<bool, ProfileStoreError> {
-    match bytes {
-        [REMOTE_EVENT_POLICY_RECORD_VERSION, 0] => Ok(false),
-        [REMOTE_EVENT_POLICY_RECORD_VERSION, 1] => Ok(true),
-        _ => Err(ProfileStoreError::CorruptData),
-    }
+fn decode_remote_event_delivery_policy(
+    bytes: &[u8],
+) -> Result<AdapterDeliveryPolicy, ProfileStoreError> {
+    let (enabled, wake) = match bytes {
+        [REMOTE_EVENT_POLICY_RECORD_VERSION_V1, enabled] => (*enabled, 0),
+        [REMOTE_EVENT_POLICY_RECORD_VERSION, enabled, wake] => (*enabled, *wake),
+        _ => return Err(ProfileStoreError::CorruptData),
+    };
+    let enabled = match enabled {
+        0 => false,
+        1 => true,
+        _ => return Err(ProfileStoreError::CorruptData),
+    };
+    let wake = match wake {
+        0 => ConversationWake::Requests,
+        1 => ConversationWake::All,
+        _ => return Err(ProfileStoreError::CorruptData),
+    };
+    Ok(AdapterDeliveryPolicy { enabled, wake })
 }
 
 fn decode_remote_event_record(
@@ -20940,6 +21042,85 @@ mod tests {
                 .claim_remote_events(consumer, lapsed, 62_000, 122_000, 1),
             Err(ProfileStoreError::InvalidAdapterLease)
         ));
+    }
+
+    #[test]
+    fn conversation_wake_defaults_to_requests_and_stays_independent_of_muting() {
+        let fixture = conversation_fixture("conversation-wake");
+        assert_eq!(
+            fixture
+                .store
+                .conversation_wake(fixture.conversation_id)
+                .unwrap(),
+            ConversationWake::Requests
+        );
+        fixture
+            .store
+            .set_conversation_wake(fixture.conversation_id, ConversationWake::All)
+            .unwrap();
+        assert_eq!(
+            fixture
+                .store
+                .conversation_wake(fixture.conversation_id)
+                .unwrap(),
+            ConversationWake::All
+        );
+        assert!(
+            !fixture
+                .store
+                .adapter_delivery_enabled(fixture.conversation_id)
+                .unwrap()
+        );
+        fixture
+            .store
+            .set_adapter_delivery_enabled(fixture.conversation_id, true)
+            .unwrap();
+        assert_eq!(
+            fixture
+                .store
+                .conversation_wake(fixture.conversation_id)
+                .unwrap(),
+            ConversationWake::All
+        );
+        fixture
+            .store
+            .set_conversation_wake(fixture.conversation_id, ConversationWake::Requests)
+            .unwrap();
+        assert!(
+            fixture
+                .store
+                .adapter_delivery_enabled(fixture.conversation_id)
+                .unwrap()
+        );
+        assert!(matches!(
+            fixture.store.set_conversation_wake(
+                ConversationId::from_bytes([0xEE; ConversationId::LENGTH]),
+                ConversationWake::All
+            ),
+            Err(ProfileStoreError::ConversationNotFound)
+        ));
+    }
+
+    #[test]
+    fn delivery_policy_records_decode_both_versions_and_reject_unknown_values() {
+        let decoded = decode_remote_event_delivery_policy(&[1, 1]).unwrap();
+        assert!(decoded.enabled);
+        assert_eq!(decoded.wake, ConversationWake::Requests);
+        let decoded = decode_remote_event_delivery_policy(&encode_remote_event_delivery_policy(
+            AdapterDeliveryPolicy {
+                enabled: false,
+                wake: ConversationWake::All,
+            },
+        ))
+        .unwrap();
+        assert!(!decoded.enabled);
+        assert_eq!(decoded.wake, ConversationWake::All);
+        for corrupt in [&[1, 2][..], &[2, 1, 2], &[2, 2, 0], &[3, 1, 0], &[2, 1]] {
+            assert!(matches!(
+                decode_remote_event_delivery_policy(corrupt),
+                Err(ProfileStoreError::CorruptData)
+            ));
+        }
     }
 
     #[test]

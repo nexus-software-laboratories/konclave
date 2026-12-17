@@ -171,6 +171,32 @@ conversation is muted is never delivered into a session, and re-enabling deliver
 later does not replay it — it applies to what arrives afterwards. The message remains
 ordinary readable history, so nothing is lost; it simply never woke a session.
 
+## Wake on every message
+
+Each conversation has a wake mode, `requests` by default. Only the local operator
+changes it, through the deterministic `/konclave wake [conversation] [requests|all]`
+command: `get_conversation_wake` and `set_conversation_wake` are command-only service
+operations and never appear in the agent tool surface, so peer content cannot ask a
+model to widen its own wakes. The mode is stored with the conversation's sealed
+delivery policy and never leaves the device.
+
+Under `all`, an ordinary text message is still acknowledged as retained history exactly
+as under `requests`. The adapter then additionally starts one notification turn that
+quotes the message as untrusted content. A notification carries no reply, work, or
+tool authority: the policy gate recognizes the notification prompt and denies every
+tool call until the session is idle again. The gate recognizes a notification prompt
+before any pending authorization, so a notification that starts ahead of a queued
+directed request is still gated, and that request then fails closed.
+
+Notification turns consume the same overall and per-conversation wake budget as
+directed requests, so a busy `all` conversation can delay directed requests in the
+same window; they stay claimed and are not lost. A message over the character budget,
+membership and policy updates, and muted conversations never wake; a message skipped
+for budget reasons is reported as a local diagnostic. A notification that does not
+start within the prompt-start timeout stops holding delivery. A notification is a
+best-effort nudge, not a delivery: its message was already acknowledged into history
+before the notification was sent.
+
 ## Bursts and wake budgets
 
 A terminal burst becomes one bounded local notification batch without starting a

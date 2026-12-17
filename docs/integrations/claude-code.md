@@ -17,8 +17,10 @@ The plugin provides:
 - collaboration-policy enforcement for every tool during an authorized turn; and
 - a fail-closed degraded mode when the shared service is unavailable.
 
-It does not yet provide deterministic `/konclave` commands, the opt-in
-`wake: all` conversation setting, or marketplace publication. Load a locally built
+It honors a conversation's opt-in `wake: all` setting (see
+[copilot-delivery-safety](../development/copilot-delivery-safety.md#wake-on-every-message)),
+but does not yet provide deterministic `/konclave` commands to change it, or
+marketplace publication. Load a locally built
 plugin as described below.
 
 ## Load a development build

@@ -91,6 +91,12 @@ export const trustedDeviceOperations = {
   cancelRepeatPairing: 'cancel_repeat_pairing',
 } as const;
 
+/** Operator wake-mode commands, absent from agent tools so peer content cannot widen wakes. */
+export const wakeOperations = {
+  get: 'get_conversation_wake',
+  set: 'set_conversation_wake',
+} as const;
+
 export const allOperations: readonly string[] = [
   ...toolOperations,
   ...Object.values(deliveryOperations),
@@ -98,6 +104,7 @@ export const allOperations: readonly string[] = [
   ...Object.values(serviceOperations),
   ...Object.values(verificationOperations),
   ...Object.values(trustedDeviceOperations),
+  ...Object.values(wakeOperations),
 ];
 
 export function isKnownOperation(name: string): boolean {

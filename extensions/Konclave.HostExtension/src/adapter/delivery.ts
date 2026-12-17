@@ -1,4 +1,4 @@
-import { frameDelivery } from './framing.js';
+import { frameDelivery, frameNotification } from './framing.js';
 import { collaborationReplyToolName } from '../collaboration-contract.js';
 import {
   type CollaborationTurnAuthorization,
@@ -73,6 +73,12 @@ export interface DeliveryCoordinatorOptions {
   readonly canCompleteAuthorizedTurn?: (authorization: CollaborationTurnAuthorization) => boolean;
   readonly activateAuthorizedTurn?: (authorization: CollaborationTurnAuthorization) => void;
   readonly clearAuthorizedTurn?: () => void;
+  /**
+   * Reports the operator's wake mode for a conversation. When it returns `all`, an
+   * ordinary message is still acknowledged as retained history, and additionally
+   * wakes the session with a no-authority notification within the wake budget.
+   */
+  readonly wakeForConversation?: (conversation: string) => Promise<'requests' | 'all'>;
 }
 
 export interface DeliveryCoordinator {
@@ -302,7 +308,87 @@ export function createDeliveryCoordinator(
     await finishInFlight(true);
   };
 
+  let notificationStartDeadline: number | null = null;
+
+  const expireUnstartedNotification = (): void => {
+    if (notificationStartDeadline === null || clock.now() < notificationStartDeadline) {
+      return;
+    }
+    notificationStartDeadline = null;
+    idle = true;
+    options.diagnostics.error(
+      'Konclave stopped waiting for a wake notification that did not start in time.',
+    );
+  };
+
+  const wakeForMessages = async (events: readonly DeliveredEvent[]): Promise<boolean> => {
+    if (!options.wakeForConversation) {
+      return false;
+    }
+    const byConversation = new Map<string, DeliveredEvent[]>();
+    for (const event of events) {
+      if (event.payload.kind !== 'application-text') {
+        continue;
+      }
+      const conversation = event.conversation.toString('hex');
+      byConversation.set(conversation, [...(byConversation.get(conversation) ?? []), event]);
+    }
+    const now = clock.now();
+    let woke = false;
+    for (const [conversation, messages] of byConversation) {
+      const characters = messages.reduce(
+        (total, event) =>
+          total + (event.payload.kind === 'application-text' ? event.payload.text.length : 0),
+        0,
+      );
+      let wake: 'requests' | 'all';
+      try {
+        wake = await options.wakeForConversation(conversation);
+      } catch (error) {
+        options.diagnostics.error(
+          `Konclave could not read a conversation wake mode: ${describeError(error)}`,
+        );
+        continue;
+      }
+      if (wake !== 'all') {
+        continue;
+      }
+      if (woke) {
+        options.diagnostics.error(
+          'Konclave kept a message as history without a wake notification because another conversation woke the session first.',
+        );
+        continue;
+      }
+      if (characters > budget.maxCharactersPerTurn) {
+        options.diagnostics.error(
+          'Konclave kept a message as history without a wake notification because it exceeds the wake character limit.',
+        );
+        continue;
+      }
+      if (!budgetAllows(now, conversation)) {
+        options.diagnostics.error(
+          'Konclave kept a message as history without a wake notification because the wake budget was exhausted.',
+        );
+        continue;
+      }
+      turns.push({ at: now, conversation });
+      try {
+        await options.session.send({ prompt: frameNotification(messages), mode: 'enqueue' });
+      } catch (error) {
+        options.diagnostics.error(
+          `Konclave could not send a wake notification: ${describeError(error)}`,
+        );
+        return false;
+      }
+      idle = false;
+      notificationStartDeadline = now + promptStartTimeoutMilliseconds;
+      woke = true;
+    }
+    return woke;
+  };
+
   const deliver = async (): Promise<void> => {
+    expireUnstartedNotification();
     if (outstanding) {
       await expireUnstartedTurn();
       if (outstanding) {
@@ -320,7 +406,11 @@ export function createDeliveryCoordinator(
         'Konclave retained a terminal update in message history; no automatic turn was started.',
       );
       await settle(terminal, true);
+      const woke = await wakeForMessages(terminal);
       outstanding = false;
+      if (woke) {
+        return;
+      }
       return deliver();
     }
 
@@ -439,11 +529,13 @@ export function createDeliveryCoordinator(
     },
     async markIdle() {
       idle = true;
+      notificationStartDeadline = null;
       await finishInFlight(false);
       await deliver();
     },
     markActive() {
       idle = false;
+      notificationStartDeadline = null;
     },
     async flush() {
       await deliver();

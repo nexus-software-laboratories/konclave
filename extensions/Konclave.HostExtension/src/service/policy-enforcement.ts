@@ -9,6 +9,7 @@ import type {
   DeliveredEvent,
 } from '../adapter/session.js';
 import type { DeliveryCoordinatorOptions } from '../adapter/delivery.js';
+import { notificationHeader } from '../adapter/framing.js';
 import { isAutomaticTurnEvent, turnRequestMessageId } from '../adapter/session.js';
 import {
   collaborationAuthorizationArgument,
@@ -39,6 +40,10 @@ type ActiveCollaborationTurn =
   | {
       readonly kind: 'blocked';
       readonly authorization: CollaborationTurnAuthorization | null;
+    }
+  | {
+      readonly kind: 'notification';
+      readonly authorization: null;
     };
 
 interface ToolAction {
@@ -330,6 +335,12 @@ export function createCopilotPolicyGate(
           return;
         }
         try {
+          if (turn.kind === 'notification') {
+            return deny(
+              'notification_turn',
+              'A Konclave wake notification grants no reply, work, or tool authority.',
+            );
+          }
           if (turn.kind === 'blocked') {
             return deny(
               'delayed_prompt_unbound',
@@ -523,6 +534,14 @@ export function createCopilotPolicyGate(
     observePrompt(prompt) {
       if (active) {
         active = { kind: 'blocked', authorization: active.authorization };
+        return;
+      }
+      // Checked before pending and delayed authorization: a notification prompt never
+      // carries a turn token, so falling through would leave the turn with no gate.
+      // Only the local coordinator emits this prefix; peer text sits inside the
+      // untrusted block below it.
+      if (prompt.startsWith(`${notificationHeader}\n`)) {
+        active = { kind: 'notification', authorization: null };
         return;
       }
       const authorization = pending;
