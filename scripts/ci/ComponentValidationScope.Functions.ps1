@@ -76,6 +76,16 @@ function Get-ComponentValidationContracts {
             '^extensions/Konclave\.HostExtension/(?:package(?:-lock)?\.json|src/(?:client-api|generic-command|runtime)\.ts|src/adapter/runtime\.ts|src/service/(?:client|tools|commands|failure-diagnostics|delivery-diagnostics|operations|validation)\.ts|tests/(?:delivery-diagnostics|failure-diagnostics|generic-command|service-client|thin-client|delivery-runtime|extension-runtime)\.test\.ts)$'
             '^scripts/ci/(?:ComponentValidationScope\.Functions|Resolve-ComponentValidationScope|Test-ComponentValidationScope)\.ps1$'
         )
+        'local-discovery' = @(
+            '^Cargo\.(lock|toml)$'
+            '^\.github/genesis-delivery\.json$'
+            '^\.github/workflows/local-discovery-conformance\.yml$'
+            '^crates/Konclave\.LocalDiscovery/'
+            '^apps/Konclave\.LocalDaemon/(?:Cargo\.toml|src/(?:lib|conversation|local_discovery|local_service|shared_runtime)\.rs)$'
+            '^crates/Konclave\.LocalServiceTransport/(?:Cargo\.toml|src/(?:lib|hex|identifiers)\.rs)$'
+            '^docs/adr/adr-0036-same-installation-session-discovery\.md$'
+            '^scripts/ci/(?:ComponentValidationScope\.Functions|Resolve-ComponentValidationScope|Test-ComponentValidationScope)\.ps1$'
+        )
         'native-client' = @(
             '^Cargo\.(lock|toml)$'
             '^\.github/genesis-delivery\.json$'

@@ -604,6 +604,35 @@ impl ConversationCoordinator {
         self.store.active_conversation_id().map_err(Into::into)
     }
 
+    /// Returns a conversation in which both this device and `peer` are current members.
+    ///
+    /// # Errors
+    ///
+    /// Returns a profile corruption or storage error.
+    pub(crate) fn shared_conversation_with(
+        &self,
+        peer: DeviceId,
+    ) -> Result<Option<ConversationId>, ConversationCoordinatorError> {
+        const PAGE: usize = crate::persistence::MAX_CONVERSATION_PAGE_SIZE;
+        let local = self.device_id()?;
+        let mut after = None;
+        loop {
+            let page = self.store.conversation_ids(after, PAGE)?;
+            for conversation_id in &page {
+                let conversation = self.store.load_conversation(*conversation_id)?;
+                if conversation.state.member(local).is_some()
+                    && conversation.state.member(peer).is_some()
+                {
+                    return Ok(Some(*conversation_id));
+                }
+            }
+            if page.len() < PAGE {
+                return Ok(None);
+            }
+            after = page.last().copied();
+        }
+    }
+
     /// Resolves an explicit target or the only remote member in a two-device conversation.
     ///
     /// # Errors

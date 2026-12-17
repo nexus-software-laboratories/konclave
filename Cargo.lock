@@ -389,6 +389,7 @@ dependencies = [
  "KonclaveCryptographicCore",
  "KonclaveDomainCore",
  "KonclaveLocalAuthorizationStore",
+ "KonclaveLocalDiscovery",
  "KonclaveLocalServiceTransport",
  "KonclaveProtocolContracts",
  "KonclaveRelayCore",
@@ -422,6 +423,15 @@ dependencies = [
  "tracing-subscriber",
  "windows-service",
  "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
+name = "KonclaveLocalDiscovery"
+version = "0.1.32"
+dependencies = [
+ "KonclaveLocalServiceTransport",
+ "thiserror 2.0.20",
  "zeroize",
 ]
 

@@ -13,6 +13,8 @@ mod clock;
 mod conversation;
 #[allow(dead_code)]
 mod health;
+#[cfg(feature = "rust-service-mcp")]
+mod local_discovery;
 #[allow(dead_code)]
 #[cfg(feature = "rust-service-mcp")]
 mod local_failure_diagnostics;

@@ -24,6 +24,7 @@
     "Distribution lifecycle acceptance",
     "Generic client conformance",
     "Local delivery diagnostics conformance",
+    "Local discovery conformance",
     "Profile lifecycle conformance",
     "Response continuation conformance",
     "Request-service conformance",
@@ -96,6 +97,7 @@
         "service-failure-contract",
         "generic-client-conformance",
         "local-delivery-diagnostics-conformance",
+        "local-discovery-conformance",
         "profile-lifecycle-conformance",
         "response-continuation-conformance",
         "request-service-conformance",
@@ -376,6 +378,17 @@
       "draftBehavior": "full",
       "requiredChecks": [
         "Local delivery diagnostics conformance"
+      ]
+    },
+    {
+      "source": "project",
+      "path": ".github/workflows/local-discovery-conformance.yml",
+      "roles": [
+        "merge-gate"
+      ],
+      "draftBehavior": "full",
+      "requiredChecks": [
+        "Local discovery conformance"
       ]
     },
     {
