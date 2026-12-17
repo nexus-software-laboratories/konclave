@@ -85,6 +85,12 @@ completion retry, extension coverage, compilation, and plugin package verificati
 Its relevance includes every Rust, sidecar, extension, workflow, and release-package
 surface that can alter this evidence path.
 
+`Local discovery conformance` is the focused draft-capable gate for ADR 0036
+same-installation session discovery. It runs the pure roster, label, offer,
+discovery-access, and `local-auto-accept` decision tables in `KonclaveLocalDiscovery`
+with formatting and lint, and verifies its component scope contract. Its relevance
+covers the crate, the transport identifiers it depends on, and ADR 0036.
+
 ### Release evidence
 
 A release records exact dependency versions, supported protocol versions, fixture
