@@ -12,6 +12,7 @@ export default defineConfig({
         // Entry modules only bind process I/O to independently tested runtime logic.
         'src/extension.ts',
         'src/generic-cli.ts',
+        'src/claude-code-server.ts',
       ],
       thresholds: {
         lines: 85,

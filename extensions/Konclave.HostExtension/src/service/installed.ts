@@ -88,6 +88,21 @@ export async function connectInstalledService(
 }
 
 /**
+ * Connects one Claude Code session profile to the installed shared service.
+ *
+ * Uses the same installer-protected configuration and evidence selection as Copilot;
+ * only the grant's harness metadata differs.
+ */
+export async function connectInstalledClaudeCodeService(
+  environment: Readonly<Record<string, string | undefined>>,
+  moduleDir: string,
+  profile: string,
+  platform: NodeJS.Platform = process.platform,
+): Promise<LocalServiceClient> {
+  return connectInstalledHarnessService(environment, moduleDir, profile, 'claude-code', platform);
+}
+
+/**
  * Connects an otherwise unsupported harness using the installed evidence policy.
  *
  * AccountTrusted uses account evidence; supported Windows UserPresence policy uses
