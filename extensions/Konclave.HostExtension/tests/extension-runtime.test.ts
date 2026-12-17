@@ -31,6 +31,9 @@ function stubClient(): LocalServiceClient {
           rejectClaim = reject;
         });
       }
+      if (operation === 'discovery.offers') {
+        return Promise.resolve({ offers: [] });
+      }
       return Promise.resolve({});
     }),
     retire: vi.fn(async () => close()),
@@ -466,6 +469,61 @@ describe('bootExtension', () => {
     expect(processController.registeredSignals).toEqual([]);
   });
 
+  it('reports busy and idle and shows local offers in the session timeline', async () => {
+    const diagnostics = createDiagnosticsRecorder();
+    const sessionMock = createSessionMock();
+    const joinSession = vi.fn(async (_config: JoinSessionConfig) => sessionMock.session);
+    const client = stubClient();
+    const offerId = 'bb'.repeat(16);
+    vi.mocked(client.request).mockImplementation(((operation: string) => {
+      if (operation === 'delivery.claim') {
+        return new Promise<never>(() => undefined);
+      }
+      if (operation === 'discovery.offers') {
+        return Promise.resolve({
+          offers: [
+            {
+              offerId,
+              from: {
+                handle: 'cc'.repeat(16),
+                harness: 'claude-code',
+                label: 'docs',
+                state: 'idle',
+              },
+              expiresInMilliseconds: 60_000,
+              decision: 'prompt',
+            },
+          ],
+        });
+      }
+      return Promise.resolve({});
+    }) as unknown as LocalServiceClient['request']);
+
+    const controller = await bootExtension({
+      diagnostics: diagnostics.diagnostics,
+      joinSession,
+      processController: new FakeProcessController(),
+      connect: async () => client,
+      workingDirectory: '/work/api',
+    });
+
+    await vi.waitFor(() =>
+      expect(sessionMock.log).toHaveBeenCalledWith(
+        `konclave: docs (claude-code) offered to connect; accept with /konclave offers accept ${offerId}`,
+        expect.anything(),
+      ),
+    );
+    sessionMock.emit('user.message', { data: { content: 'work' } });
+    await vi.waitFor(() =>
+      expect(client.request).toHaveBeenCalledWith('discovery.state', { state: 'busy' }),
+    );
+    sessionMock.emit('session.idle', { data: {}, timestamp: '2026-08-16T00:00:00.000Z' });
+    await vi.waitFor(() =>
+      expect(client.request).toHaveBeenCalledWith('discovery.state', { state: 'idle' }),
+    );
+    controller?.dispose();
+  });
+
   it('renders deterministic command output in the session timeline', async () => {
     const diagnostics = createDiagnosticsRecorder();
     const processController = new FakeProcessController();
@@ -866,13 +924,13 @@ describe('bootExtension', () => {
     expect(sessionMock.send).not.toHaveBeenCalled();
 
     controller?.schedulePromptSend({ prompt: 'Review the latest output.' });
-    await vi.runAllTimersAsync();
+    await vi.runOnlyPendingTimersAsync();
     expect(sessionMock.send).toHaveBeenCalledTimes(1);
     expect(sessionMock.send).toHaveBeenCalledWith({ prompt: 'Review the latest output.' });
 
     controller?.dispose();
     controller?.schedulePromptSend({ prompt: 'This should be ignored.' });
-    await vi.runAllTimersAsync();
+    await vi.runOnlyPendingTimersAsync();
     expect(sessionMock.send).toHaveBeenCalledTimes(1);
   });
 
@@ -896,7 +954,7 @@ describe('bootExtension', () => {
       },
     });
 
-    await vi.runAllTimersAsync();
+    await vi.runOnlyPendingTimersAsync();
     expect(sessionMock.send).not.toHaveBeenCalled();
     expect(diagnostics.stderr).toHaveBeenCalledWith('Copilot session shutdown: session ended');
 
@@ -912,7 +970,7 @@ describe('bootExtension', () => {
     secondController?.schedulePromptSend({ prompt: 'Signal cleanup should cancel this.' }, 50);
     secondProcessController.emit('SIGTERM');
     await Promise.resolve();
-    await vi.runAllTimersAsync();
+    await vi.runOnlyPendingTimersAsync();
     expect(secondSession.send).not.toHaveBeenCalled();
     expect(secondSession.disconnect).toHaveBeenCalledTimes(1);
     expect(secondProcessController.registeredSignals).toEqual([]);
@@ -939,7 +997,7 @@ describe('bootExtension', () => {
     });
     controller?.schedulePromptSend({ prompt: 'Attempt a scheduled send.' });
 
-    await vi.runAllTimersAsync();
+    await vi.runOnlyPendingTimersAsync();
 
     expect(diagnostics.stderr).toHaveBeenCalledWith(
       'Copilot session error [quota]: quota exceeded',
@@ -1031,7 +1089,7 @@ describe('bootExtension', () => {
       { prompt: 'Send immediately from an invalid delay.' },
       Number.NaN,
     );
-    await vi.runAllTimersAsync();
+    await vi.runOnlyPendingTimersAsync();
     expect(sessionMock.send).toHaveBeenCalledWith({
       prompt: 'Send immediately from an invalid delay.',
     });

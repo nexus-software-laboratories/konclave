@@ -32,11 +32,11 @@ function fakeClient(overrides: Partial<LocalServiceClient> = {}): LocalServiceCl
   };
 }
 
-/** Service calls other than the session's startup discovery registration. */
+/** Service calls other than the session's background discovery traffic. */
 function gatedCalls(request: unknown): unknown[][] {
   return vi
     .mocked(request as (operation: string) => unknown)
-    .mock.calls.filter(([operation]) => operation !== 'discovery.register');
+    .mock.calls.filter(([operation]) => !operation.startsWith('discovery.'));
 }
 
 function options(overrides: Partial<ClaudeCodeServerOptions> = {}) {
@@ -216,6 +216,87 @@ describe('startClaudeCodeServer', () => {
     );
   });
 
+  it('reports busy and idle and shows local offers with the next /konclave', async () => {
+    const offer = {
+      offerId: 'bb'.repeat(16),
+      from: { handle: 'cc'.repeat(16), harness: 'copilot', label: 'api', state: 'idle' },
+      expiresInMilliseconds: 60_000,
+      decision: 'prompt',
+    };
+    const request = vi.fn(async (operation: string) =>
+      operation === 'discovery.offers' ? { offers: [offer] } : {},
+    );
+    const client = fakeClient({ request: request as unknown as LocalServiceClient['request'] });
+    const { base, written } = options({ connect: async () => client });
+    const running = await startClaudeCodeServer(base);
+    await vi.waitFor(() => expect(request).toHaveBeenCalledWith('discovery.offers', {}));
+
+    await callTool(running, 4, hookToolNames.prompt, { prompt: 'work' });
+    await vi.waitFor(() =>
+      expect(request).toHaveBeenCalledWith('discovery.state', { state: 'busy' }),
+    );
+    await callTool(running, 5, hookToolNames.stop, {});
+    await vi.waitFor(() =>
+      expect(request).toHaveBeenLastCalledWith('discovery.state', { state: 'idle' }),
+    );
+
+    await callTool(running, 6, hookToolNames.command, {
+      command_name: 'konclave:konclave',
+      command_args: 'help',
+      command_source: 'plugin',
+    });
+    const reply = written.find((message) => message.id === 6) as {
+      result: { structuredContent: { reason: string } };
+    };
+    expect(reply.result.structuredContent.reason).toContain(
+      `api (copilot) offered to connect; accept with /konclave offers accept ${'bb'.repeat(16)}`,
+    );
+    await running.shutdown();
+  });
+
+  it('runs the accept command for an offer that local-auto-accept covers', async () => {
+    const offerId = 'dd'.repeat(16);
+    const request = vi.fn(async (operation: string) => {
+      if (operation === 'discovery.offers') {
+        return {
+          offers: [
+            {
+              offerId,
+              from: { handle: 'cc'.repeat(16), harness: 'copilot', label: 'api', state: 'idle' },
+              expiresInMilliseconds: 60_000,
+              decision: 'accept',
+            },
+          ],
+        };
+      }
+      return {};
+    });
+    const client = fakeClient({ request: request as unknown as LocalServiceClient['request'] });
+    const { base, written } = options({ connect: async () => client });
+    const running = await startClaudeCodeServer(base);
+    // The accept command registers again before it checks authorization.
+    await vi.waitFor(() =>
+      expect(
+        request.mock.calls.filter(([operation]) => operation === 'discovery.register'),
+      ).toHaveLength(2),
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    await callTool(running, 6, hookToolNames.command, {
+      command_name: 'konclave:konclave',
+      command_args: 'help',
+      command_source: 'plugin',
+    });
+    const reply = written.find((message) => message.id === 6) as {
+      result: { structuredContent: { reason: string } };
+    };
+    // The fake service reports no AccountTrusted evidence, so the accept fails closed.
+    expect(reply.result.structuredContent.reason).toMatch(
+      /Output from an earlier \/konclave command:\nkonclave: /,
+    );
+    expect(request).not.toHaveBeenCalledWith('discovery.accept', expect.anything());
+    await running.shutdown();
+  });
+
   it('leaves tools to native permissions outside a collaboration turn', async () => {
     const client = fakeClient();
     const { base, written } = options({ connect: async () => client });
@@ -388,7 +469,7 @@ describe('startClaudeCodeServer', () => {
     const running = await startClaudeCodeServer(base);
     await running.shutdown();
     expect(client.close).toHaveBeenCalledOnce();
-    expect(errors[0]).toContain('Konclave grant retirement failed');
+    expect(errors).toContainEqual(expect.stringContaining('Konclave grant retirement failed'));
   });
 
   describe('during an authorized turn', () => {

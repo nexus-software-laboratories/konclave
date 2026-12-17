@@ -9,6 +9,7 @@ export const modelToolUseMetaKey = 'claudecode/toolUseId';
 
 const defaultMaxOutputCharacters = 16_000;
 const defaultHandoffMilliseconds = 8_000;
+const maxTrackedOutputs = 32;
 
 export interface ClaudeCommandRunnerOptions {
   readonly client: LocalServiceClient;
@@ -23,6 +24,11 @@ export interface ClaudeCommandRunner {
    * `/konclave`, or an empty object that lets any other expansion through.
    */
   expansion(args: Record<string, unknown>): Promise<Record<string, unknown>>;
+  /**
+   * Shows output that work started outside a command produces, such as accepting a
+   * local offer, with the next `/konclave` command.
+   */
+  track(lines: string[], finished: Promise<unknown>): void;
 }
 
 /**
@@ -83,6 +89,22 @@ export function createClaudeCommandRunner(
   };
 
   return {
+    track(lines, finished) {
+      const pending = { lines, finished: false };
+      background.add(pending);
+      for (const earlier of background) {
+        if (background.size <= maxTrackedOutputs) {
+          break;
+        }
+        if (earlier.finished) {
+          background.delete(earlier);
+        }
+      }
+      const done = () => {
+        pending.finished = true;
+      };
+      void finished.then(done, done);
+    },
     async expansion(args) {
       if (
         args.command_source !== 'plugin' ||

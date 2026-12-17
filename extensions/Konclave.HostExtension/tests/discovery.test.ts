@@ -98,7 +98,11 @@ function baseHandlers(devices: unknown[] = []): Record<string, Handler> {
   };
 }
 
-function run(handlers: Record<string, Handler>, discovery?: DiscoveryIdentity) {
+function run(
+  handlers: Record<string, Handler>,
+  discovery?: DiscoveryIdentity,
+  extra: Partial<CommandDependencies> = {},
+) {
   const { client, request } = fakeClient(handlers);
   const lines: string[] = [];
   const dependencies: CommandDependencies = {
@@ -106,6 +110,7 @@ function run(handlers: Record<string, Handler>, discovery?: DiscoveryIdentity) {
     output: { write: (line) => void lines.push(line) },
     sleep: async () => {},
     ...(discovery === undefined ? {} : { discovery }),
+    ...extra,
   };
   const [command] = createKonclaveCommands(dependencies);
   const invoke = async (args: string) =>
@@ -469,6 +474,46 @@ describe('discovery commands', () => {
     expect(output).toContain(`connected to api: ${conversationId}`);
     expect(await failure(`offers keep ${offerId}`)).toContain('usage');
     expect(await failure(`offers accept ${'ab'.repeat(16)}`)).toContain('not pending');
+  });
+
+  it('leaves another active conversation selected for an accept the operator did not type', async () => {
+    const otherConversation = '99'.repeat(32);
+    const handlers = (active: string | null) => ({
+      ...baseHandlers(),
+      list_conversations: () => ({
+        conversation_ids: [otherConversation, conversationId],
+        active_conversation_id: active,
+      }),
+      [discoveryOperations.offers]: () => ({
+        offers: [{ offerId, from: api, expiresInMilliseconds: 1_000, decision: 'accept' }],
+      }),
+      [discoveryOperations.accept]: () =>
+        pairing({
+          local_role: 'inviter',
+          phase: 'completed',
+          joiner_device_id: peerDeviceId,
+          conversation_id: conversationId,
+          granted_role: 'member',
+        }),
+    });
+    const kept = run(
+      handlers(otherConversation),
+      { label: 'web' },
+      { keepActiveConversation: true },
+    );
+    await kept.invoke(`offers accept ${offerId}`);
+    expect(kept.request.mock.calls.map(([operation]) => operation)).not.toContain(
+      'set_active_conversation',
+    );
+    expect(kept.lines.join('\n')).toContain(
+      `active conversation unchanged; select it with /konclave use ${conversationId}`,
+    );
+
+    const first = run(handlers(null), { label: 'web' }, { keepActiveConversation: true });
+    await first.invoke(`offers accept ${offerId}`);
+    expect(first.request).toHaveBeenCalledWith('set_active_conversation', {
+      conversation_id: conversationId,
+    });
   });
 
   it('keeps an existing alias for the peer device', async () => {
