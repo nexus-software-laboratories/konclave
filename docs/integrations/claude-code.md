@@ -50,9 +50,9 @@ SHA-256(`konclave:claude-code-profile:1\0` || session ID). The domain prefix kee
 Claude Code profile distinct from a Copilot profile even for an equal identifier
 value. The raw session ID is never sent to the service or written to diagnostics.
 
-Resuming a session keeps its identifier and therefore its profile and device
-identity. A new or forked session receives a new identifier and an independent
-profile.
+The profile therefore follows the session identifier Claude Code reports. Whether
+resuming, clearing, or forking a session keeps or replaces that identifier is
+decided by Claude Code; a changed identifier yields an independent profile.
 
 ## Authorization
 

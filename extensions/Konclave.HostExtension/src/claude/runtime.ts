@@ -55,8 +55,8 @@ export interface ClaudeCodeServer {
 /**
  * Derives the durable profile a Claude Code session owns.
  *
- * Resuming a session keeps its identifier and therefore its profile; a new or forked
- * session receives a new identifier and an independent profile.
+ * The profile follows the identifier Claude Code reports; a changed identifier yields
+ * an independent profile.
  *
  * @throws {Error} When the session identifier is absent.
  */

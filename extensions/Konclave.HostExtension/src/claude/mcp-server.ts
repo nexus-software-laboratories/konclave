@@ -90,6 +90,7 @@ export const supportedProtocolVersions = ['2025-06-18', '2025-03-26', '2024-11-0
 const parseError = -32700;
 const invalidRequest = -32600;
 const methodNotFound = -32601;
+const internalError = -32603;
 const invalidParams = -32602;
 
 type RequestId = string | number;
@@ -206,7 +207,11 @@ export function createMcpServer(options: McpServerOptions): McpServer {
           });
           return;
         case 'tools/call':
-          await callTool(id, message.params);
+          try {
+            await callTool(id, message.params);
+          } catch {
+            fail(id, internalError, 'The tool call failed inside the Konclave server.');
+          }
           return;
         default:
           fail(id, methodNotFound, 'Method not found.');

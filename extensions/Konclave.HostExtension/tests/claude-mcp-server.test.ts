@@ -151,6 +151,22 @@ describe('createMcpServer', () => {
     expect(written).toEqual([{ jsonrpc: '2.0', id: 6, error: { code: -32602, message } }]);
   });
 
+  it('answers an unexpected tool exception with an internal error', async () => {
+    const { server, written } = harness([
+      { ...echoTool, invoke: async () => Promise.reject(new Error('secret detail')) },
+    ]);
+    await server.handleLine(
+      JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'echo' } }),
+    );
+    expect(written).toEqual([
+      {
+        jsonrpc: '2.0',
+        id: 9,
+        error: { code: -32603, message: 'The tool call failed inside the Konclave server.' },
+      },
+    ]);
+  });
+
   it('answers ping and rejects unknown methods', async () => {
     const { server, written } = harness();
     await server.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'ping' }));
