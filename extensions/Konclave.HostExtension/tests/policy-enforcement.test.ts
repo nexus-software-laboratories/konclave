@@ -487,6 +487,19 @@ describe('Copilot collaboration policy gate', () => {
       expect(request).not.toHaveBeenCalled();
     });
 
+    it('wakes once per batch and reports other conversations it did not wake', async () => {
+      const { send, error, delivery } = wakeHarness(async () => 'all');
+      delivery.enqueue([
+        event(),
+        { ...event(), conversation: Buffer.alloc(32, 7), notificationId: Buffer.alloc(16, 8) },
+      ]);
+      await delivery.markIdle();
+      expect(send).toHaveBeenCalledOnce();
+      expect(error).toHaveBeenCalledWith(
+        expect.stringContaining('another conversation woke the session first'),
+      );
+    });
+
     it('keeps the default history-only behavior when wake is requests', async () => {
       const { send, channelRequest, delivery } = wakeHarness(async () => 'requests');
       delivery.enqueue([event()]);
@@ -515,6 +528,9 @@ describe('Copilot collaboration policy gate', () => {
       limited.delivery.enqueue([event()]);
       await limited.delivery.markIdle();
       expect(limited.send).not.toHaveBeenCalled();
+      expect(limited.error).toHaveBeenCalledWith(
+        expect.stringContaining('exceeds the wake character limit'),
+      );
     });
 
     it('reports a wake-mode failure and stays history-only', async () => {

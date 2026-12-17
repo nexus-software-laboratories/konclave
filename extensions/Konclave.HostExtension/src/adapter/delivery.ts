@@ -334,6 +334,7 @@ export function createDeliveryCoordinator(
       byConversation.set(conversation, [...(byConversation.get(conversation) ?? []), event]);
     }
     const now = clock.now();
+    let woke = false;
     for (const [conversation, messages] of byConversation) {
       const characters = messages.reduce(
         (total, event) =>
@@ -352,7 +353,19 @@ export function createDeliveryCoordinator(
       if (wake !== 'all') {
         continue;
       }
-      if (characters > budget.maxCharactersPerTurn || !budgetAllows(now, conversation)) {
+      if (woke) {
+        options.diagnostics.error(
+          'Konclave kept a message as history without a wake notification because another conversation woke the session first.',
+        );
+        continue;
+      }
+      if (characters > budget.maxCharactersPerTurn) {
+        options.diagnostics.error(
+          'Konclave kept a message as history without a wake notification because it exceeds the wake character limit.',
+        );
+        continue;
+      }
+      if (!budgetAllows(now, conversation)) {
         options.diagnostics.error(
           'Konclave kept a message as history without a wake notification because the wake budget was exhausted.',
         );
@@ -369,9 +382,9 @@ export function createDeliveryCoordinator(
       }
       idle = false;
       notificationStartDeadline = now + promptStartTimeoutMilliseconds;
-      return true;
+      woke = true;
     }
-    return false;
+    return woke;
   };
 
   const deliver = async (): Promise<void> => {
