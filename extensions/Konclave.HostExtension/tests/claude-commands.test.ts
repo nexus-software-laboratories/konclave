@@ -73,8 +73,38 @@ describe('Claude Code /konclave command runner', () => {
     release();
     await new Promise((resolve) => setTimeout(resolve, 0));
     const second = await runner.expansion(expansion('help'));
-    expect(second.reason).toContain('Output from an earlier /konclave command, now finished:');
+    expect(second.reason).toContain('Output from an earlier /konclave command:');
     expect(second.reason).toContain('cd'.repeat(32));
+  });
+
+  it('treats missing arguments as an empty command', async () => {
+    const runner = createClaudeCommandRunner({ client: serviceClient(vi.fn()) });
+    const output = await runner.expansion({
+      command_name: konclaveCommandName,
+      command_source: 'plugin',
+      command_args: 7,
+    });
+    expect(output.decision).toBe('block');
+  });
+
+  it('keeps the newest output when a command prints more than the display limit', async () => {
+    const ids = Array.from({ length: 400 }, (_, index) => index.toString(16).padStart(64, '0'));
+    const request = vi.fn().mockResolvedValue({ conversation_ids: ids });
+    const runner = createClaudeCommandRunner({
+      client: serviceClient(request),
+      maxOutputCharacters: 200,
+    });
+    await runner.expansion(expansion('output verbose'));
+    const output = await runner.expansion(expansion('conversations'));
+    expect(String(output.reason).startsWith('…\n')).toBe(true);
+    expect(String(output.reason).length).toBeLessThanOrEqual(202);
+  });
+
+  it('gives the degraded client a harmless lifecycle', async () => {
+    const client = unavailableServiceClient('unavailable');
+    expect(client.connected).toBe(false);
+    await expect(client.retire()).resolves.toBeUndefined();
+    expect(client.close()).toBeUndefined();
   });
 
   it('reports an unavailable service as command output', async () => {

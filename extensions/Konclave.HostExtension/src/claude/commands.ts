@@ -7,12 +7,13 @@ export const konclaveCommandName = 'konclave:konclave';
 /** Metadata Claude Code attaches to a tool call the model made; hook calls carry none. */
 export const modelToolUseMetaKey = 'claudecode/toolUseId';
 
-const maxReasonCharacters = 16_000;
+const defaultMaxOutputCharacters = 16_000;
 const defaultHandoffMilliseconds = 8_000;
 
 export interface ClaudeCommandRunnerOptions {
   readonly client: LocalServiceClient;
   readonly handoffMilliseconds?: number;
+  readonly maxOutputCharacters?: number;
   readonly commandDependencies?: Omit<CommandDependencies, 'client' | 'output'>;
 }
 
@@ -35,6 +36,7 @@ export function createClaudeCommandRunner(
   options: ClaudeCommandRunnerOptions,
 ): ClaudeCommandRunner {
   const handoffMilliseconds = options.handoffMilliseconds ?? defaultHandoffMilliseconds;
+  const maxOutputCharacters = options.maxOutputCharacters ?? defaultMaxOutputCharacters;
   // Each run writes to its own buffer, so a handed-off command's later output is never
   // interleaved with another command's output.
   let current: string[] = [];
@@ -95,13 +97,7 @@ export function createClaudeCommandRunner(
           background.delete(pending);
         }
         if (pending.lines.length > 0) {
-          earlier.push(
-            pending.finished
-              ? 'Output from an earlier /konclave command, now finished:'
-              : 'Output so far from an earlier /konclave command, still running:',
-            ...pending.lines.splice(0),
-            '',
-          );
+          earlier.push('Output from an earlier /konclave command:', ...pending.lines.splice(0), '');
         }
       }
       const result = await run(
@@ -110,6 +106,7 @@ export function createClaudeCommandRunner(
       );
       return blockedExpansion(
         [...earlier, ...result.lines].join('\n'),
+        maxOutputCharacters,
         result.done
           ? undefined
           : 'konclave: still running; its remaining output appears with your next /konclave command.',
@@ -132,12 +129,13 @@ export function unavailableServiceClient(profile: string): LocalServiceClient {
   };
 }
 
-function blockedExpansion(text: string, notice?: string): Record<string, unknown> {
+function blockedExpansion(
+  text: string,
+  maxCharacters: number,
+  notice?: string,
+): Record<string, unknown> {
   // Keep the newest output when truncating: it holds the current state of the command.
-  const body =
-    text.length > maxReasonCharacters
-      ? `…\n${text.slice(text.length - maxReasonCharacters)}`
-      : text;
+  const body = text.length > maxCharacters ? `…\n${text.slice(text.length - maxCharacters)}` : text;
   const reason = [body, notice].filter((part) => part).join('\n');
   return {
     decision: 'block',
