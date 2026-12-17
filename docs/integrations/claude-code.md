@@ -14,14 +14,15 @@ The plugin provides:
 - automatic delivery of policy-authorized collaboration requests through a Claude
   Code channel, under the same contract as Copilot (see
   [delivery](#delivery));
-- collaboration-policy enforcement for every tool during an authorized turn; and
+- collaboration-policy enforcement for every tool during an authorized turn;
+- deterministic `/konclave` commands (see [commands](#commands)); and
 - a fail-closed degraded mode when the shared service is unavailable.
 
-It honors a conversation's opt-in `wake: all` setting (see
-[copilot-delivery-safety](../development/copilot-delivery-safety.md#wake-on-every-message)),
-but does not yet provide deterministic `/konclave` commands to change it, or
-marketplace publication. Load a locally built
-plugin as described below.
+It honors a conversation's opt-in `wake: all` setting, which `/konclave wake`
+changes (see
+[copilot-delivery-safety](../development/copilot-delivery-safety.md#wake-on-every-message)).
+It is not yet published to a marketplace. Load a locally built plugin as described
+below.
 
 ## Load a development build
 
@@ -33,7 +34,8 @@ npm run build
 ```
 
 The build assembles `build/claude-plugin/konclave/` containing
-`.claude-plugin/plugin.json` and `server/claude-code.mjs`. Load it for one session:
+`.claude-plugin/plugin.json`, `server/claude-code.mjs`, and
+`skills/konclave/SKILL.md`. Load it for one session:
 
 ```shell
 claude --plugin-dir <repository>/extensions/Konclave.HostExtension/build/claude-plugin/konclave
@@ -110,6 +112,37 @@ permission checks.
 reach it. Its one-use reply authorization is attached inside the server after the
 pre-tool hook approved the exact arguments, and a model-supplied
 `collaboration_authorization` argument is refused.
+
+## Commands
+
+`/konclave <command> [arguments]` runs the same deterministic commands as the Copilot
+extension, with the same help text and argument rules; `/konclave help` lists them.
+A command never involves the model:
+
+- `/konclave` is a plugin skill with `disable-model-invocation: true`, so the model
+  cannot invoke it.
+- A `UserPromptExpansion` `mcp_tool` hook passes the typed arguments verbatim to the
+  internal `konclave_hook_command` endpoint of the plugin's own server, which runs the
+  command with the session's existing grant. The hook answers with a blocking decision
+  whose reason is the command's output, so Claude Code shows it and starts no model
+  turn. Any other skill or command passes through unchanged.
+- A tool call the model makes carries Claude Code's tool-use metadata, which a hook
+  call does not; the server refuses `konclave_hook_command` whenever that metadata is
+  present. Operator commands such as `/konclave wake` therefore stay out of the agent
+  tool surface even when plugin hooks are disabled.
+- A command still running after a few seconds, such as pairing that waits for the
+  other device, keeps running in the server. The output so far is shown now; the rest
+  is shown, labeled, with the next `/konclave` command, and is lost if the session
+  ends first.
+
+With hooks disabled, `/konclave` does not run and the skill's body tells the model to
+take no action. Claude Code prefixes the output with a fixed line saying a hook
+blocked the operation; that is its display format, not a failure. Claude Code keeps
+the output in the session's local transcript file but not in the model's context.
+
+Like any process of the same operating-system account, a command the model runs
+through the Bash tool can reach the shared service under `AccountTrusted`; Bash is
+governed by Claude Code's own permissions, not by Konclave.
 
 ## Degraded mode
 

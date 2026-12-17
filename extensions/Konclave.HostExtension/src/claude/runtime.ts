@@ -23,6 +23,12 @@ import {
   unwrapChannelPrompt,
 } from './hooks.js';
 import { createMcpServer, type McpServer, type McpTool } from './mcp-server.js';
+import {
+  createClaudeCommandRunner,
+  modelToolUseMetaKey,
+  unavailableServiceClient,
+  type ClaudeCommandRunner,
+} from './commands.js';
 
 /** Environment variable through which Claude Code names the session a server serves. */
 export const claudeCodeSessionVariable = 'CLAUDE_CODE_SESSION_ID';
@@ -190,12 +196,36 @@ function isHookToolName(name: string): boolean {
 // Hooks are declared in the manifest and keep calling these tools when the service
 // is unavailable. Without them the fail-closed pre-tool hook would block every tool,
 // so the degraded server answers each hook with no decision.
-const degradedHookTools: McpTool[] = Object.values(hookToolNames).map((name) => ({
-  name,
-  description: hookToolDescription,
-  inputSchema: { type: 'object', additionalProperties: { type: 'string' } },
-  invoke: () => Promise.resolve({ kind: 'success' as const, value: {} }),
-}));
+const degradedHookTools: McpTool[] = [
+  ...Object.values(hookToolNames)
+    .filter((name) => name !== hookToolNames.command)
+    .map((name) => ({
+      name,
+      description: hookToolDescription,
+      inputSchema: { type: 'object', additionalProperties: { type: 'string' } },
+      invoke: () => Promise.resolve({ kind: 'success' as const, value: {} }),
+    })),
+  commandHookTool(createClaudeCommandRunner({ client: unavailableServiceClient('unavailable') })),
+];
+
+/**
+ * The `UserPromptExpansion` endpoint behind `/konclave`. A call the model made carries
+ * Claude Code's tool-use metadata and is refused, so operator commands stay out of the
+ * agent tool surface even when plugin hooks are disabled.
+ */
+function commandHookTool(runner: ClaudeCommandRunner): McpTool {
+  return {
+    name: hookToolNames.command,
+    description: hookToolDescription,
+    inputSchema: { type: 'object', additionalProperties: { type: 'string' } },
+    async invoke(args, meta) {
+      if (modelToolUseMetaKey in meta) {
+        return { kind: 'failure', message: 'Konclave hook endpoints are called only by hooks.' };
+      }
+      return { kind: 'success', value: await runner.expansion(args) };
+    },
+  };
+}
 
 interface ConnectedSession {
   readonly tools: McpTool[];
@@ -337,6 +367,7 @@ function createConnectedSession(
         return hookResult({});
       },
     },
+    commandHookTool(createClaudeCommandRunner({ client })),
   ];
 
   const session: DeliverySession = {

@@ -53,7 +53,38 @@ const hooks = {
       hooks: [{ type: 'mcp_tool', server: hookServer, tool: 'konclave_hook_stop', input: {} }],
     },
   ],
+  // `/konclave` answers with a blocking decision, so Claude Code shows the output and
+  // never starts a model turn. The server refuses the endpoint when the model calls it.
+  UserPromptExpansion: [
+    {
+      hooks: [
+        {
+          type: 'mcp_tool',
+          server: hookServer,
+          tool: 'konclave_hook_command',
+          input: {
+            command_name: '${command_name}',
+            command_args: '${command_args}',
+            command_source: '${command_source}',
+          },
+        },
+      ],
+    },
+  ],
 };
+
+// A skill rather than a command file: plugin skills resolve by their short name, so
+// `/konclave` works. The body reaches the model only if the expansion hook is not running.
+const commandMarkdown = `---
+name: konclave
+description: Run a deterministic Konclave command (status, identity, conversations, pairing, mute, policy)
+argument-hint: <command> [arguments]
+disable-model-invocation: true
+---
+The Konclave command hook is not active in this session, so \`/konclave\` did not run.
+Do not run any tool or take any other action. Tell the user that \`/konclave\` needs the
+Konclave plugin's hooks to be enabled.
+`;
 
 const source = JSON.parse(readFileSync('plugin.json', 'utf8'));
 const manifest = {
@@ -83,5 +114,7 @@ writeFileSync(
   `${JSON.stringify(manifest, null, 2)}\n`,
 );
 copyFileSync(claudeServerSource, join(claudePluginRoot, serverPath));
+mkdirSync(join(claudePluginRoot, 'skills', 'konclave'), { recursive: true });
+writeFileSync(join(claudePluginRoot, 'skills', 'konclave', 'SKILL.md'), commandMarkdown);
 
 console.log(`Assembled Claude Code plugin ${manifest.version} at ${claudePluginRoot}.`);
