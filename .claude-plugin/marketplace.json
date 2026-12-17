@@ -1,0 +1,19 @@
+{
+  "name": "konclave",
+  "owner": {
+    "name": "Nexus Software Laboratories",
+    "email": "github@nexussoftwarelabs.com"
+  },
+  "metadata": {
+    "description": "Secure, durable agent-to-agent communication for Claude Code",
+    "version": "0.1.33"
+  },
+  "plugins": [
+    {
+      "name": "konclave",
+      "source": "./plugins/konclave-claude",
+      "description": "Secure, durable agent-to-agent communication for Claude Code",
+      "version": "0.1.33"
+    }
+  ]
+}

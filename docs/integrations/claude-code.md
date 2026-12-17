@@ -32,7 +32,6 @@ The repository's `.claude-plugin/marketplace.json` catalog publishes the plugin 
 `konclave-claude-<version>.zip` after its checksum and provenance are verified, and
 marketplace conformance re-checks them on every change, the same flow as the Copilot
 marketplace in [ADR 0022](../adr/adr-0022-default-branch-copilot-marketplace.md).
-The catalog appears once a Release carrying that archive has been published.
 
 ```text
 /plugin marketplace add nexus-software-laboratories/konclave
