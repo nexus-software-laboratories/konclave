@@ -6,7 +6,11 @@ import { tmpdir } from 'node:os';
 
 import { zipSync } from 'fflate';
 
-import { MarketplaceContractError, marketplaceOutputPaths } from './marketplace-contract.mjs';
+import {
+  MarketplaceContractError,
+  claudeMarketplaceOutputPaths,
+  marketplaceOutputPaths,
+} from './marketplace-contract.mjs';
 import { materializeMarketplace as materializeMarketplaceWithSource } from './materialize-marketplace.mjs';
 import {
   agentPluginExtensionEntryPath,
@@ -21,9 +25,23 @@ function jsonBytes(value) {
   return Buffer.from(`${JSON.stringify(value, null, 2)}\n`);
 }
 
-function writeRelease(releaseRoot, mutateArchive = null, mutateManifest = null) {
+function claudeEntries() {
+  return {
+    '.claude-plugin/plugin.json': jsonBytes({ name: 'konclave', version }),
+    'server/claude-code.mjs': Buffer.from('export {};\n'),
+    'skills/konclave/SKILL.md': Buffer.from('---\nname: konclave\n---\n'),
+  };
+}
+
+function writeRelease(
+  releaseRoot,
+  mutateArchive = null,
+  mutateManifest = null,
+  flavor = 'copilot',
+) {
   mkdirSync(releaseRoot, { recursive: true });
-  const entries = {
+  const artifactId = flavor === 'claude' ? 'konclave-claude-plugin' : 'konclave-agent-plugin';
+  const copilotEntries = {
     'plugin.json': jsonBytes({
       $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json',
       name: 'konclave',
@@ -37,9 +55,11 @@ function writeRelease(releaseRoot, mutateArchive = null, mutateManifest = null) 
     }),
     [agentPluginExtensionEntryPath]: Buffer.from('export default {};\n'),
   };
+  const entries = flavor === 'claude' ? claudeEntries() : copilotEntries;
   mutateArchive?.(entries);
   const archive = Buffer.from(zipSync(entries, { level: 9 }));
-  const fileName = `konclave-${version}.zip`;
+  const fileName =
+    flavor === 'claude' ? `konclave-claude-${version}.zip` : `konclave-${version}.zip`;
   writeFileSync(join(releaseRoot, fileName), archive);
   const digest = createHash('sha256').update(archive).digest('hex');
   writeFileSync(join(releaseRoot, 'SHA256SUMS'), `${digest}  ${fileName}\n`);
@@ -62,7 +82,7 @@ function writeRelease(releaseRoot, mutateArchive = null, mutateManifest = null) 
             `https://github.com/nexus-software-laboratories/konclave/blob/${sourceCommit}` +
             '/.github/workflows/package-validation.yml',
           externalParameters: {
-            artifactId: 'konclave-agent-plugin',
+            artifactId,
             buildKind: 'plugin',
             target: 'portable',
             version,
@@ -90,7 +110,7 @@ function writeRelease(releaseRoot, mutateArchive = null, mutateManifest = null) 
     },
     artifacts: [
       {
-        id: 'konclave-agent-plugin',
+        id: artifactId,
         kind: 'plugin',
         fileName,
       },
@@ -306,6 +326,82 @@ try {
         expectedSourceCommit: 'b'.repeat(40),
       }),
     'release_source_mismatch',
+  );
+
+  const claudeReleaseRoot = join(root, 'claude-release');
+  writeRelease(claudeReleaseRoot, null, null, 'claude');
+  const claudePlan = materializeMarketplace({
+    releaseDirectory: claudeReleaseRoot,
+    outputRoot,
+    marketplace: 'claude',
+  });
+  assert.deepEqual(
+    claudePlan.files.map((file) => file.path),
+    claudeMarketplaceOutputPaths,
+  );
+  const claudeCatalog = JSON.parse(
+    readFileSync(join(outputRoot, '.claude-plugin', 'marketplace.json'), 'utf8'),
+  );
+  assert.equal(claudeCatalog.plugins[0].source, './plugins/konclave-claude');
+  assert.equal(claudeCatalog.plugins[0].version, version);
+  materializeMarketplace({
+    releaseDirectory: claudeReleaseRoot,
+    outputRoot,
+    marketplace: 'claude',
+    checkOnly: true,
+  });
+  materializeMarketplace({ releaseDirectory: releaseRoot, outputRoot, checkOnly: true });
+
+  expectFailure(
+    'Claude Code materializer reading a Copilot-only release',
+    () =>
+      materializeMarketplace({
+        releaseDirectory: releaseRoot,
+        outputRoot: join(root, 'claude-wrong-release'),
+        marketplace: 'claude',
+      }),
+    'release_contract_invalid',
+  );
+  writeFileSync(join(outputRoot, 'plugins', 'konclave-claude', 'extra.txt'), 'x');
+  expectFailure(
+    'extra file in the Claude Code tree',
+    () =>
+      materializeMarketplace({
+        releaseDirectory: claudeReleaseRoot,
+        outputRoot,
+        marketplace: 'claude',
+        checkOnly: true,
+      }),
+    'marketplace_tree_invalid',
+  );
+  const claudeStaleRoot = join(root, 'claude-stale');
+  writeRelease(
+    claudeStaleRoot,
+    (entries) => {
+      entries['.claude-plugin/plugin.json'] = jsonBytes({ name: 'konclave', version: '9.9.9' });
+    },
+    null,
+    'claude',
+  );
+  expectFailure(
+    'stale Claude Code plugin manifest',
+    () =>
+      materializeMarketplace({
+        releaseDirectory: claudeStaleRoot,
+        outputRoot: join(root, 'claude-stale-output'),
+        marketplace: 'claude',
+      }),
+    'plugin_manifest_mismatch',
+  );
+  expectFailure(
+    'unknown marketplace',
+    () =>
+      materializeMarketplace({
+        releaseDirectory: releaseRoot,
+        outputRoot: join(root, 'unknown-output'),
+        marketplace: 'other',
+      }),
+    'argument_invalid',
   );
 } finally {
   rmSync(root, { recursive: true, force: true });

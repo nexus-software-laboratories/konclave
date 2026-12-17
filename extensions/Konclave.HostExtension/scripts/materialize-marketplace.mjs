@@ -15,14 +15,7 @@ import { fileURLToPath } from 'node:url';
 
 import { unzipSync } from 'fflate';
 
-import {
-  MarketplaceContractError,
-  createMarketplacePlan,
-  marketplaceCatalogPath,
-  marketplaceOutputPaths,
-  marketplacePluginRoot,
-} from './marketplace-contract.mjs';
-import { agentPluginExtensionEntryPath } from './package-contract.mjs';
+import { MarketplaceContractError, marketplaceDescriptors } from './marketplace-contract.mjs';
 
 const maximumArchiveBytes = 2 * 1024 * 1024;
 const maximumReleaseContractBytes = 1024 * 1024;
@@ -108,20 +101,20 @@ function readTreeFiles(root, directory) {
   return files.sort();
 }
 
-function expectedManagedPaths() {
-  return [...marketplaceOutputPaths].sort();
+function expectedManagedPaths(marketplace) {
+  return [...marketplace.outputPaths].sort();
 }
 
-function actualManagedPaths(root) {
+function actualManagedPaths(root, marketplace) {
   return [
-    ...readTreeFiles(root, dirname(marketplaceCatalogPath).split(sep).join('/')),
-    ...readTreeFiles(root, marketplacePluginRoot),
+    ...readTreeFiles(root, dirname(marketplace.catalogPath).split(sep).join('/')),
+    ...readTreeFiles(root, marketplace.pluginRoot),
   ].sort();
 }
 
-function assertMarketplaceTree(root, plan) {
-  const actualPaths = actualManagedPaths(root);
-  const expectedPaths = expectedManagedPaths();
+function assertMarketplaceTree(root, plan, marketplace) {
+  const actualPaths = actualManagedPaths(root, marketplace);
+  const expectedPaths = expectedManagedPaths(marketplace);
   if (JSON.stringify(actualPaths) !== JSON.stringify(expectedPaths)) {
     fail(
       'marketplace_tree_invalid',
@@ -140,21 +133,21 @@ function assertMarketplaceTree(root, plan) {
   }
 }
 
-function readReleasePlan(releaseDirectory) {
+function readReleasePlan(releaseDirectory, marketplace) {
   const releaseRoot = resolve(releaseDirectory);
   const manifest = readJson(resolve(releaseRoot, 'RELEASE.json'), 'Release manifest');
   const version = manifest?.release?.version;
   const pluginArtifacts = Array.isArray(manifest?.artifacts)
     ? manifest.artifacts.filter(
-        (artifact) => artifact?.id === 'konclave-agent-plugin' && artifact?.kind === 'plugin',
+        (artifact) => artifact?.id === marketplace.artifactId && artifact?.kind === 'plugin',
       )
     : [];
   if (
     typeof version !== 'string' ||
     pluginArtifacts.length !== 1 ||
-    pluginArtifacts[0].fileName !== `konclave-${version}.zip`
+    pluginArtifacts[0].fileName !== marketplace.archiveFileName(version)
   ) {
-    fail('release_contract_invalid', 'Release manifest has no exact Konclave Agent Plugin.');
+    fail('release_contract_invalid', `Release manifest has no exact ${marketplace.artifactId}.`);
   }
 
   const artifactFileName = pluginArtifacts[0].fileName;
@@ -235,7 +228,7 @@ function readReleasePlan(releaseDirectory) {
     provenance?.subject?.length !== 1 ||
     provenance.subject[0]?.name !== artifactFileName ||
     provenance.subject[0]?.digest?.sha256 !== actualDigest ||
-    externalParameters?.artifactId !== 'konclave-agent-plugin' ||
+    externalParameters?.artifactId !== marketplace.artifactId ||
     externalParameters?.buildKind !== 'plugin' ||
     externalParameters?.target !== 'portable' ||
     externalParameters?.version !== version ||
@@ -250,8 +243,8 @@ function readReleasePlan(releaseDirectory) {
   let entries;
   let archiveContractError = null;
   const expectedArchivePaths = new Set(
-    marketplaceOutputPaths.slice(1).map((path) => {
-      return path.slice(`${marketplacePluginRoot}/`.length);
+    marketplace.outputPaths.slice(1).map((path) => {
+      return path.slice(`${marketplace.pluginRoot}/`.length);
     }),
   );
   const seenArchivePaths = new Set();
@@ -260,7 +253,7 @@ function readReleasePlan(releaseDirectory) {
     entries = unzipSync(new Uint8Array(archive), {
       filter(file) {
         const maximumBytes =
-          file.name === agentPluginExtensionEntryPath ? 1024 * 1024 : maximumReleaseContractBytes;
+          file.name === marketplace.largeEntryPath ? 1024 * 1024 : maximumReleaseContractBytes;
         if (
           !expectedArchivePaths.has(file.name) ||
           seenArchivePaths.has(file.name) ||
@@ -291,7 +284,7 @@ function readReleasePlan(releaseDirectory) {
   if (archiveContractError) {
     throw archiveContractError;
   }
-  const plan = createMarketplacePlan({
+  const plan = marketplace.createPlan({
     releaseVersion: version,
     artifactFileName,
     entries,
@@ -307,9 +300,13 @@ export function materializeMarketplace({
   outputRoot,
   expectedSourceCommit,
   checkOnly = false,
+  marketplace: marketplaceName = 'copilot',
 }) {
+  const marketplace = Object.hasOwn(marketplaceDescriptors, marketplaceName)
+    ? marketplaceDescriptors[marketplaceName]
+    : fail('argument_invalid', `Unknown marketplace: ${marketplaceName}`);
   const root = resolve(outputRoot);
-  const plan = readReleasePlan(releaseDirectory);
+  const plan = readReleasePlan(releaseDirectory, marketplace);
   if (
     typeof expectedSourceCommit !== 'string' ||
     !/^[0-9a-f]{40}$/.test(expectedSourceCommit) ||
@@ -321,12 +318,12 @@ export function materializeMarketplace({
     );
   }
   if (checkOnly) {
-    assertMarketplaceTree(root, plan);
+    assertMarketplaceTree(root, plan, marketplace);
     return plan;
   }
 
-  const existingPaths = actualManagedPaths(root);
-  const unexpected = existingPaths.filter((path) => !marketplaceOutputPaths.includes(path));
+  const existingPaths = actualManagedPaths(root, marketplace);
+  const unexpected = existingPaths.filter((path) => !marketplace.outputPaths.includes(path));
   if (unexpected.length > 0) {
     fail(
       'marketplace_tree_invalid',
@@ -354,7 +351,7 @@ export function materializeMarketplace({
       chmodSync(target, 0o644);
     }
   }
-  assertMarketplaceTree(root, plan);
+  assertMarketplaceTree(root, plan, marketplace);
   return plan;
 }
 
@@ -373,6 +370,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     outputRoot: option('--output-root'),
     expectedSourceCommit: option('--source-commit'),
     checkOnly: process.argv.includes('--check'),
+    ...(process.argv.includes('--marketplace') ? { marketplace: option('--marketplace') } : {}),
   });
   console.log(
     `${process.argv.includes('--check') ? 'Verified' : 'Materialized'} marketplace ${plan.version}.`,

@@ -21,8 +21,25 @@ The plugin provides:
 It honors a conversation's opt-in `wake: all` setting, which `/konclave wake`
 changes (see
 [copilot-delivery-safety](../development/copilot-delivery-safety.md#wake-on-every-message)).
-It is not yet published to a marketplace. Load a locally built plugin as described
-below.
+Install it from the repository marketplace (see
+[marketplace](#install-from-the-marketplace)), or load a locally built plugin as
+described below.
+
+## Install from the marketplace
+
+The repository's `.claude-plugin/marketplace.json` catalog publishes the plugin under
+`plugins/konclave-claude/`. Its bytes are materialized from the immutable Release's
+`konclave-claude-<version>.zip` after its checksum and provenance are verified, and
+marketplace conformance re-checks them on every change, the same flow as the Copilot
+marketplace in [ADR 0022](../adr/adr-0022-default-branch-copilot-marketplace.md).
+The catalog appears once a Release carrying that archive has been published.
+
+```text
+/plugin marketplace add nexus-software-laboratories/konclave
+/plugin install konclave@konclave
+```
+
+The plugin needs the same installed native runtime as the Copilot plugin.
 
 ## Load a development build
 
