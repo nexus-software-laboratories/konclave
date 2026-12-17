@@ -25,6 +25,15 @@
       "fileName": "konclave-0.1.32.zip"
     },
     {
+      "id": "konclave-claude-plugin",
+      "kind": "plugin",
+      "target": "portable",
+      "operatingSystem": "any",
+      "architecture": "any",
+      "archiveFormat": "zip",
+      "fileName": "konclave-claude-0.1.32.zip"
+    },
+    {
       "id": "konclave-client-linux-x64",
       "kind": "client",
       "target": "x86_64-unknown-linux-gnu",

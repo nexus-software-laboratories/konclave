@@ -8,12 +8,15 @@ import {
   agentPluginArchivePaths,
   agentPluginExtensionEntryPath,
   agentPluginExtensionPackagePath,
+  claudePluginArchivePaths,
+  claudePluginRoot,
   clientEntryPath,
   createAgentExtensionPackage,
   extensionEntryPath,
   genericEntryPath,
   genericSkillPath,
   getArchivePath,
+  getClaudeArchivePath,
   maintainerSkillPath,
 } from './package-contract.mjs';
 
@@ -337,6 +340,43 @@ if (errors.length === 0) {
   }
 }
 
+const claudeArchivePath = getClaudeArchivePath(pluginManifest);
+check(
+  existsSync(claudeArchivePath),
+  `Packaged Claude Code archive not found: ${claudeArchivePath}`,
+);
+
+if (errors.length === 0) {
+  const claudeEntries = unzipSync(new Uint8Array(readFileSync(claudeArchivePath)));
+  const claudeEntryNames = Object.keys(claudeEntries).sort();
+  const expectedClaudeEntries = [...claudePluginArchivePaths].sort();
+  check(
+    JSON.stringify(claudeEntryNames) === JSON.stringify(expectedClaudeEntries),
+    `Packaged Claude Code archive must contain exactly: ${expectedClaudeEntries.join(', ')}`,
+  );
+  for (const filePath of expectedClaudeEntries) {
+    const archivedFile = claudeEntries[filePath];
+    if (!archivedFile) {
+      continue;
+    }
+    check(
+      Buffer.from(archivedFile).equals(
+        readFileSync(resolve(claudePluginRoot, ...filePath.split('/'))),
+      ),
+      `Packaged Claude Code archive entry does not match its assembled source: ${filePath}`,
+    );
+  }
+  const claudeManifestBytes = claudeEntries['.claude-plugin/plugin.json'];
+  if (claudeManifestBytes) {
+    const claudeManifest = JSON.parse(Buffer.from(claudeManifestBytes).toString('utf8'));
+    check(
+      claudeManifest.name === pluginManifest.name &&
+        claudeManifest.version === pluginManifest.version,
+      `Claude Code plugin manifest must name ${pluginManifest.name} ${pluginManifest.version}.`,
+    );
+  }
+}
+
 if (errors.length > 0) {
   console.error('Package verification failed:');
   for (const error of errors) {
@@ -345,4 +385,4 @@ if (errors.length > 0) {
   process.exit(1);
 }
 
-console.log(`Package verification passed: ${archivePath}`);
+console.log(`Package verification passed: ${archivePath}, ${claudeArchivePath}`);
