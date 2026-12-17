@@ -7,12 +7,13 @@ use KonclaveClientLibrary::{
 };
 use KonclaveLocalServiceTransport::{
     AuthorizationEvidenceKind, AuthorizationEvidenceSet, AuthorizationPolicy,
-    AuthorizationPolicyVersion,
+    AuthorizationPolicyVersion, HarnessKind,
 };
 use KonclaveSecretStorage::NativeEnrollmentCredentialStore;
 use KonclaveUserPresence::native_user_presence_supported;
 
-use crate::cli::{AuthorizationPolicyChoice, InitArgs};
+use crate::cli::{AuthorizationPolicyChoice, DiscoverableHarness, InitArgs, Toggle};
+use crate::discovery_setup::{self, DiscoveryChoices, InstallationAge};
 use crate::installation;
 use crate::local_service_installation;
 
@@ -22,6 +23,26 @@ pub(crate) fn run(args: InitArgs) -> anyhow::Result<()> {
     let root = installation::resolve_profile_root(args.profile_root)?;
     let endpoint =
         RelayEndpoint::parse(&args.relay_endpoint).context("validating relay endpoint")?;
+    let discovery_choices = DiscoveryChoices {
+        local_discovery: args.local_discovery.map(|toggle| toggle == Toggle::On),
+        local_auto_accept: args.local_auto_accept.map(|toggle| toggle == Toggle::On),
+        harnesses: args
+            .auto_accept_harnesses
+            .iter()
+            .map(|harness| match harness {
+                DiscoverableHarness::Copilot => HarnessKind::Copilot,
+                DiscoverableHarness::ClaudeCode => HarnessKind::ClaudeCode,
+                DiscoverableHarness::Codex => HarnessKind::Codex,
+            })
+            .collect(),
+        workspaces: args.auto_accept_workspaces,
+    };
+    discovery_setup::validate(&authorization_policy, &discovery_choices)?;
+    let age = if installation::load(&root)?.is_some() {
+        InstallationAge::Existing
+    } else {
+        InstallationAge::New
+    };
     if let Some(existing) = installation::load(&root)? {
         installation::require_existing_match(
             &existing,
@@ -83,12 +104,37 @@ pub(crate) fn run(args: InitArgs) -> anyhow::Result<()> {
         args.local_service_endpoint.as_deref(),
         args.local_service_identity_file,
         args.local_service_profile_key_directory,
-        authorization_policy,
+        authorization_policy.clone(),
     )?;
     println!(
         "Initialized shared local service client configuration at {}.",
         local.client_config_path.display()
     );
+    let stdin = std::io::stdin();
+    let mut input = stdin.lock();
+    let mut prompts = std::io::stderr();
+    let terminal = std::io::stdin().is_terminal().then_some((
+        &mut input as &mut dyn std::io::BufRead,
+        &mut prompts as &mut dyn std::io::Write,
+    ));
+    match discovery_setup::configure(
+        &local.service_root,
+        &authorization_policy,
+        &discovery_choices,
+        age,
+        terminal,
+    )? {
+        Some(settings) if settings.enabled => println!(
+            "Local session discovery is on; local-auto-accept is {}.",
+            if settings.auto_accept.enabled {
+                "on"
+            } else {
+                "off"
+            }
+        ),
+        Some(_) => println!("Local session discovery is off."),
+        None => {}
+    }
     Ok(())
 }
 

@@ -89,9 +89,10 @@ surface that can alter this evidence path.
 same-installation session discovery. It runs the pure roster, label, offer,
 discovery-access, and `local-auto-accept` decision tables in `KonclaveLocalDiscovery`,
 the daemon's settings parsing, roster lifetime, and the service-level connect, offer,
-accept, single-use, and profile-binding tests, with formatting and lint, and verifies
-its component scope contract. Its relevance covers the crate, the transport
-identifiers it depends on, the daemon discovery surfaces, and ADR 0036.
+accept, single-use, and profile-binding tests, and the `konclave init` setup steps
+that record the settings, with formatting and lint, and verifies its component scope
+contract. Its relevance covers the crate, the transport identifiers it depends on,
+the daemon discovery surfaces, the setup command, and ADR 0036.
 
 ### Release evidence
 

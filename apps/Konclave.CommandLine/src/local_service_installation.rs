@@ -36,6 +36,7 @@ const SERVICE_DIRECTORY: &str = "service";
 
 pub(crate) struct InstalledLocalService {
     pub(crate) client_config_path: PathBuf,
+    pub(crate) service_root: PathBuf,
 }
 
 pub(crate) fn install(
@@ -270,7 +271,10 @@ fn install_with(
             .context("persisting canonical client configuration")?;
     }
 
-    Ok(InstalledLocalService { client_config_path })
+    Ok(InstalledLocalService {
+        client_config_path,
+        service_root,
+    })
 }
 
 fn policy_requires_user_presence(policy: &AuthorizationPolicy) -> bool {

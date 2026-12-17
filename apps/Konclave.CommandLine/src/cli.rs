@@ -75,6 +75,37 @@ pub struct InitArgs {
     /// Acknowledge that losing every UserPresence credential can strand administration
     #[arg(long)]
     pub allow_no_recovery: bool,
+    /// Let this installation's sessions find and connect to each other (AccountTrusted only)
+    #[arg(long, value_enum)]
+    pub local_discovery: Option<Toggle>,
+    /// Accept connection offers from this installation's sessions without asking
+    #[arg(long, value_enum)]
+    pub local_auto_accept: Option<Toggle>,
+    /// Limit local-auto-accept to sessions of this harness; repeatable
+    #[arg(
+        long = "auto-accept-harness",
+        value_enum,
+        conflicts_with = "auto_accept_workspaces"
+    )]
+    pub auto_accept_harnesses: Vec<DiscoverableHarness>,
+    /// Limit local-auto-accept to sessions working in this directory; repeatable
+    #[arg(long = "auto-accept-workspace")]
+    pub auto_accept_workspaces: Vec<PathBuf>,
+}
+
+/// An on or off setup choice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum Toggle {
+    On,
+    Off,
+}
+
+/// Harnesses whose sessions can use local discovery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum DiscoverableHarness {
+    Copilot,
+    ClaudeCode,
+    Codex,
 }
 
 /// Authorization policies available during initial installation.

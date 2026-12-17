@@ -282,6 +282,7 @@ dependencies = [
  "KonclaveCryptographicCore",
  "KonclaveDomainCore",
  "KonclaveLocalAuthorizationStore",
+ "KonclaveLocalDiscovery",
  "KonclaveLocalServiceTransport",
  "KonclaveSecretStorage",
  "KonclaveUserPresence",
@@ -431,6 +432,8 @@ name = "KonclaveLocalDiscovery"
 version = "0.1.32"
 dependencies = [
  "KonclaveLocalServiceTransport",
+ "serde",
+ "serde_json",
  "thiserror 2.0.20",
  "zeroize",
 ]

@@ -82,6 +82,7 @@ function Get-ComponentValidationContracts {
             '^\.github/workflows/local-discovery-conformance\.yml$'
             '^crates/Konclave\.LocalDiscovery/'
             '^apps/Konclave\.LocalDaemon/(?:Cargo\.toml|src/(?:lib|conversation|local_discovery|local_service|shared_runtime)\.rs)$'
+            '^apps/Konclave\.CommandLine/src/(?:discovery_setup|init)\.rs$'
             '^crates/Konclave\.LocalServiceTransport/(?:Cargo\.toml|src/(?:lib|hex|identifiers)\.rs)$'
             '^docs/adr/adr-0036-same-installation-session-discovery\.md$'
             '^scripts/ci/(?:ComponentValidationScope\.Functions|Resolve-ComponentValidationScope|Test-ComponentValidationScope)\.ps1$'

@@ -10,6 +10,7 @@ KonclaveClientLibrary = { path = "../../crates/Konclave.ClientLibrary" }
 KonclaveCryptographicCore = { path = "../../crates/Konclave.CryptographicCore" }
 KonclaveDomainCore = { path = "../../crates/Konclave.DomainCore" }
 KonclaveLocalAuthorizationStore = { path = "../../crates/Konclave.LocalAuthorizationStore" }
+KonclaveLocalDiscovery = { path = "../../crates/Konclave.LocalDiscovery" }
 KonclaveLocalServiceTransport = { path = "../../crates/Konclave.LocalServiceTransport" }
 KonclaveSecretStorage = { path = "../../crates/Konclave.SecretStorage" }
 KonclaveUserPresence = { path = "../../crates/Konclave.UserPresence" }
