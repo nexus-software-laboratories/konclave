@@ -12,7 +12,9 @@ import { buildExtensionPath } from './package-contract.mjs';
 
 export const claudePluginRoot = 'build/claude-plugin/konclave';
 export const claudeServerSource = `${buildExtensionPath}claude-code.mjs`;
+export const claudeCommandSource = `${buildExtensionPath}claude-code-command.mjs`;
 const serverPath = 'server/claude-code.mjs';
+const commandPath = 'server/claude-code-command.mjs';
 const hookServer = 'plugin:konclave:konclave';
 
 // Hook tools run in this plugin's own MCP server, so hooks share the session's grant
@@ -53,7 +55,33 @@ const hooks = {
       hooks: [{ type: 'mcp_tool', server: hookServer, tool: 'konclave_hook_stop', input: {} }],
     },
   ],
+  // `/konclave` runs in its own process, never as an MCP tool, so the model cannot
+  // reach operator commands; blocking the expansion keeps the model out of the turn.
+  UserPromptExpansion: [
+    {
+      hooks: [
+        {
+          type: 'command',
+          command: `node "\${CLAUDE_PLUGIN_ROOT}/${commandPath}"`,
+          timeout: 300,
+        },
+      ],
+    },
+  ],
 };
+
+// A skill rather than a command file: plugin skills resolve by their short name, so
+// `/konclave` works. The body reaches the model only if the expansion hook is not running.
+const commandMarkdown = `---
+name: konclave
+description: Run a deterministic Konclave command (status, identity, conversations, pairing, mute, policy)
+argument-hint: <command> [arguments]
+disable-model-invocation: true
+---
+The Konclave command hook is not active in this session, so \`/konclave\` did not run.
+Do not run any tool or take any other action. Tell the user that \`/konclave\` needs the
+Konclave plugin's hooks to be enabled.
+`;
 
 const source = JSON.parse(readFileSync('plugin.json', 'utf8'));
 const manifest = {
@@ -83,5 +111,8 @@ writeFileSync(
   `${JSON.stringify(manifest, null, 2)}\n`,
 );
 copyFileSync(claudeServerSource, join(claudePluginRoot, serverPath));
+copyFileSync(claudeCommandSource, join(claudePluginRoot, commandPath));
+mkdirSync(join(claudePluginRoot, 'skills', 'konclave'), { recursive: true });
+writeFileSync(join(claudePluginRoot, 'skills', 'konclave', 'SKILL.md'), commandMarkdown);
 
 console.log(`Assembled Claude Code plugin ${manifest.version} at ${claudePluginRoot}.`);

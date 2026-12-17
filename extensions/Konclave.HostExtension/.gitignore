@@ -8,6 +8,8 @@ extensions/*/generic.mjs
 extensions/*/generic.mjs.map
 extensions/*/claude-code.mjs
 extensions/*/claude-code.mjs.map
+extensions/*/claude-code-command.mjs
+extensions/*/claude-code-command.mjs.map
 
 # Dependencies
 node_modules/
