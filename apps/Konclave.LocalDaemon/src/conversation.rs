@@ -39,9 +39,9 @@ use crate::pairing::PairingOperationState;
 use crate::persistence::MembershipInboxOperation;
 use crate::persistence::pairing::{PairingPhase, PairingRole};
 use crate::persistence::{
-    CollaborationActionAuthorization, ConversationInsertOptions, ExpireOutboundResult, HistoryPage,
-    MAX_CONVERSATION_PAGE_SIZE, MembershipOutboxStatus, OutboundReservation, PendingOutbox,
-    ProfileStore, ProfileStoreError, StoredOutboundApplication,
+    CollaborationActionAuthorization, ConversationInsertOptions, ConversationWake,
+    ExpireOutboundResult, HistoryPage, MAX_CONVERSATION_PAGE_SIZE, MembershipOutboxStatus,
+    OutboundReservation, PendingOutbox, ProfileStore, ProfileStoreError, StoredOutboundApplication,
 };
 
 const MAX_RECOVERED_PAIRINGS: usize = 32;
@@ -240,6 +240,35 @@ impl ConversationCoordinator {
         Ok(self
             .store
             .set_adapter_delivery_enabled(conversation_id, enabled)?)
+    }
+
+    /// Reports whether ordinary messages in one conversation also wake the session.
+    ///
+    /// # Errors
+    ///
+    /// Returns a profile-store error.
+    pub(crate) fn conversation_wake(
+        &self,
+        conversation_id: ConversationId,
+    ) -> Result<ConversationWake, ConversationCoordinatorError> {
+        Ok(self.store.conversation_wake(conversation_id)?)
+    }
+
+    /// Sets whether ordinary messages in one conversation also wake the session.
+    ///
+    /// # Errors
+    ///
+    /// Returns a profile-store error.
+    pub(crate) fn set_conversation_wake(
+        &self,
+        conversation_id: ConversationId,
+        wake: ConversationWake,
+    ) -> Result<(), ConversationCoordinatorError> {
+        let _operation = self
+            .operations
+            .lock()
+            .map_err(|_| ConversationCoordinatorError::StateUnavailable)?;
+        Ok(self.store.set_conversation_wake(conversation_id, wake)?)
     }
 
     pub(crate) fn is_local_member(

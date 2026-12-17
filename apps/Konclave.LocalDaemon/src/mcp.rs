@@ -45,8 +45,8 @@ use crate::pairing_service::{
 };
 use crate::persistence::pairing::{PairingPhase, PairingRole};
 use crate::persistence::{
-    ActiveCollaborationPolicy, CollaborationActionAuthorization, MessageDirection,
-    ProfileStoreError, StoredHistoryMessage,
+    ActiveCollaborationPolicy, CollaborationActionAuthorization, ConversationWake,
+    MessageDirection, ProfileStoreError, StoredHistoryMessage,
 };
 use crate::repeat_pairing::{RepeatPairingPhase, RepeatPairingRole};
 use crate::short_code_pairing::{ShortCodePhase, ShortCodeRole};
@@ -661,6 +661,40 @@ struct ReadMessagesResult {
     next_cursor: Option<u64>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConversationWakeRequest {
+    conversation_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetConversationWakeRequest {
+    conversation_id: String,
+    wake: String,
+}
+
+#[derive(Debug, Serialize)]
+struct ConversationWakeResult {
+    conversation_id: String,
+    wake: &'static str,
+}
+
+fn conversation_wake_name(wake: ConversationWake) -> &'static str {
+    match wake {
+        ConversationWake::Requests => "requests",
+        ConversationWake::All => "all",
+    }
+}
+
+fn parse_conversation_wake(value: &str) -> Result<ConversationWake, String> {
+    match value {
+        "requests" => Ok(ConversationWake::Requests),
+        "all" => Ok(ConversationWake::All),
+        _ => Err("invalid_conversation_wake".to_string()),
+    }
+}
+
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct SetAutoDeliveryRequest {
     /// Existing local conversation's 64-hex identifier; changing wake delivery does not change membership.
@@ -888,6 +922,14 @@ impl StdioServer {
                 self.set_trusted_device_alias(Self::parse_parameters(payload)?)
                     .await?,
             ),
+            "get_conversation_wake" => Self::encode_json(
+                self.get_conversation_wake(Self::parse_parameters(payload)?)
+                    .await?,
+            ),
+            "set_conversation_wake" => Self::encode_json(
+                self.set_conversation_wake(Self::parse_parameters(payload)?)
+                    .await?,
+            ),
             "start_repeat_pairing" => Self::encode_json(
                 self.start_repeat_pairing(Self::parse_parameters(payload)?)
                     .await?,
@@ -1069,6 +1111,44 @@ impl StdioServer {
             })
             .collect();
         Ok(Json(TrustedDevicesResult { devices }))
+    }
+
+    async fn get_conversation_wake(
+        &self,
+        Parameters(request): Parameters<ConversationWakeRequest>,
+    ) -> Result<Json<ConversationWakeResult>, String> {
+        self.authorize("get_conversation_wake")?;
+        let conversation_id = parse_conversation_id(&request.conversation_id)?;
+        let conversations = self.conversations.clone();
+        let wake =
+            tokio::task::spawn_blocking(move || conversations.conversation_wake(conversation_id))
+                .await
+                .map_err(|_| "task_failed".to_string())?
+                .map_err(tool_error)?;
+        Ok(Json(ConversationWakeResult {
+            conversation_id: encode_hex(conversation_id.as_bytes()),
+            wake: conversation_wake_name(wake),
+        }))
+    }
+
+    async fn set_conversation_wake(
+        &self,
+        Parameters(request): Parameters<SetConversationWakeRequest>,
+    ) -> Result<Json<ConversationWakeResult>, String> {
+        self.authorize("set_conversation_wake")?;
+        let conversation_id = parse_conversation_id(&request.conversation_id)?;
+        let wake = parse_conversation_wake(&request.wake)?;
+        let conversations = self.conversations.clone();
+        tokio::task::spawn_blocking(move || {
+            conversations.set_conversation_wake(conversation_id, wake)
+        })
+        .await
+        .map_err(|_| "task_failed".to_string())?
+        .map_err(tool_error)?;
+        Ok(Json(ConversationWakeResult {
+            conversation_id: encode_hex(conversation_id.as_bytes()),
+            wake: conversation_wake_name(wake),
+        }))
     }
 
     async fn set_trusted_device_alias(
@@ -2608,6 +2688,7 @@ pub(crate) fn local_stdio_authorization(allow_write: bool) -> AuthorizationHook 
         | "get_short_code_pairing_status"
         | "list_trusted_devices"
         | "get_repeat_pairing_status"
+        | "get_conversation_wake"
         | "get_collaboration_policy_status"
         | "inspect_collaboration_policy_proposal" => Ok(()),
         "create_conversation"
@@ -2620,6 +2701,7 @@ pub(crate) fn local_stdio_authorization(allow_write: bool) -> AuthorizationHook 
         | "sync_short_code_pairing"
         | "cancel_short_code_pairing"
         | "set_trusted_device_alias"
+        | "set_conversation_wake"
         | "start_repeat_pairing"
         | "sync_repeat_pairing"
         | "cancel_repeat_pairing"
@@ -3326,6 +3408,8 @@ mod tests {
                     "confirm_short_code_pairing"
                         | "list_trusted_devices"
                         | "set_trusted_device_alias"
+                        | "get_conversation_wake"
+                        | "set_conversation_wake"
                         | "start_repeat_pairing"
                         | "get_repeat_pairing_status"
                         | "sync_repeat_pairing"

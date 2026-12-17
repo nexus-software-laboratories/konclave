@@ -901,6 +901,50 @@ describe('deterministic commands', () => {
     ).toHaveLength(2);
   });
 
+  it('shows and sets a conversation wake mode through deterministic commands', async () => {
+    const conversationId = '01'.repeat(32);
+    const request = vi.fn(async (operation: string, payload: unknown) => {
+      switch (operation) {
+        case 'get_conversation_wake':
+          return { conversation_id: conversationId, wake: 'requests' };
+        case 'set_conversation_wake':
+          return {
+            conversation_id: conversationId,
+            wake: isRecordPayload(payload) ? payload.wake : undefined,
+          };
+        default:
+          throw new Error('unexpected operation');
+      }
+    });
+    const lines: string[] = [];
+    const command = createKonclaveCommands({
+      client: stubClient(request),
+      output: {
+        write: (line) => {
+          lines.push(line);
+        },
+      },
+    })[0];
+
+    await command?.handler(commandContext(`wake ${conversationId}`));
+    await command?.handler(commandContext(`wake ${conversationId} all`));
+    await command?.handler(commandContext(`wake ${conversationId} loud`));
+
+    expect(request).toHaveBeenCalledWith('get_conversation_wake', {
+      conversation_id: conversationId,
+    });
+    expect(request).toHaveBeenCalledWith('set_conversation_wake', {
+      conversation_id: conversationId,
+      wake: 'all',
+    });
+    expect(request).toHaveBeenCalledTimes(2);
+    const output = lines.join('\n');
+    expect(output).toContain('wake for');
+    expect(output).toContain('only policy-authorized requests start turns');
+    expect(output).toContain('no reply or work authority');
+    expect(output).toContain('/konclave wake [conversation] [requests|all]');
+  });
+
   it('lists, aliases, and reconnects trusted devices without exposing agent tools', async () => {
     const request = vi.fn(async (operation: string, payload: unknown) => {
       switch (operation) {
@@ -4296,3 +4340,7 @@ describe('shared-service delivery adaptation', () => {
     );
   });
 });
+
+function isRecordPayload(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}

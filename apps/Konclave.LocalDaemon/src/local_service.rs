@@ -2942,6 +2942,7 @@ fn operation_error_code(code: &str) -> LocalServiceErrorCode {
         | "invalid_issuer_public_key"
         | "invalid_routing_id"
         | "invalid_trusted_device_alias"
+        | "invalid_conversation_wake"
         | "invalid_repeat_pairing_operation_id"
         | "request-service endpoints must be distinct"
         | "request-service conversation does not match"
@@ -3050,6 +3051,8 @@ fn is_command_operation(operation: &str) -> bool {
             | "get_repeat_pairing_status"
             | "sync_repeat_pairing"
             | "cancel_repeat_pairing"
+            | "get_conversation_wake"
+            | "set_conversation_wake"
     )
 }
 
@@ -4283,6 +4286,8 @@ mod collaboration_policy_tests {
     #[test]
     fn trusted_device_operations_remain_deterministic_commands_only() {
         for operation in [
+            "get_conversation_wake",
+            "set_conversation_wake",
             "list_trusted_devices",
             "set_trusted_device_alias",
             "start_repeat_pairing",
@@ -4299,6 +4304,10 @@ mod collaboration_policy_tests {
         }
         assert_eq!(
             operation_error_code("invalid_trusted_device_alias"),
+            LocalServiceErrorCode::InvalidRequest
+        );
+        assert_eq!(
+            operation_error_code("invalid_conversation_wake"),
             LocalServiceErrorCode::InvalidRequest
         );
         assert_eq!(

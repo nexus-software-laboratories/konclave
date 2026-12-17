@@ -1,4 +1,4 @@
-import { frameDelivery } from './framing.js';
+import { frameDelivery, frameNotification } from './framing.js';
 import { collaborationReplyToolName } from '../collaboration-contract.js';
 import {
   type CollaborationTurnAuthorization,
@@ -73,6 +73,12 @@ export interface DeliveryCoordinatorOptions {
   readonly canCompleteAuthorizedTurn?: (authorization: CollaborationTurnAuthorization) => boolean;
   readonly activateAuthorizedTurn?: (authorization: CollaborationTurnAuthorization) => void;
   readonly clearAuthorizedTurn?: () => void;
+  /**
+   * Reports the operator's wake mode for a conversation. When it returns `all`, an
+   * ordinary message is still acknowledged as retained history, and additionally
+   * wakes the session with a no-authority notification within the wake budget.
+   */
+  readonly wakeForConversation?: (conversation: string) => Promise<'requests' | 'all'>;
 }
 
 export interface DeliveryCoordinator {
@@ -302,6 +308,55 @@ export function createDeliveryCoordinator(
     await finishInFlight(true);
   };
 
+  const wakeForMessages = async (events: readonly DeliveredEvent[]): Promise<boolean> => {
+    if (!options.wakeForConversation) {
+      return false;
+    }
+    const byConversation = new Map<string, DeliveredEvent[]>();
+    for (const event of events) {
+      if (event.payload.kind !== 'application-text') {
+        continue;
+      }
+      const conversation = event.conversation.toString('hex');
+      byConversation.set(conversation, [...(byConversation.get(conversation) ?? []), event]);
+    }
+    const now = clock.now();
+    for (const [conversation, messages] of byConversation) {
+      const characters = messages.reduce(
+        (total, event) =>
+          total + (event.payload.kind === 'application-text' ? event.payload.text.length : 0),
+        0,
+      );
+      if (characters > budget.maxCharactersPerTurn || !budgetAllows(now, conversation)) {
+        continue;
+      }
+      let wake: 'requests' | 'all';
+      try {
+        wake = await options.wakeForConversation(conversation);
+      } catch (error) {
+        options.diagnostics.error(
+          `Konclave could not read a conversation wake mode: ${describeError(error)}`,
+        );
+        continue;
+      }
+      if (wake !== 'all') {
+        continue;
+      }
+      turns.push({ at: now, conversation });
+      try {
+        await options.session.send({ prompt: frameNotification(messages), mode: 'enqueue' });
+      } catch (error) {
+        options.diagnostics.error(
+          `Konclave could not send a wake notification: ${describeError(error)}`,
+        );
+        return false;
+      }
+      idle = false;
+      return true;
+    }
+    return false;
+  };
+
   const deliver = async (): Promise<void> => {
     if (outstanding) {
       await expireUnstartedTurn();
@@ -320,7 +375,11 @@ export function createDeliveryCoordinator(
         'Konclave retained a terminal update in message history; no automatic turn was started.',
       );
       await settle(terminal, true);
+      const woke = await wakeForMessages(terminal);
       outstanding = false;
+      if (woke) {
+        return;
+      }
       return deliver();
     }
 

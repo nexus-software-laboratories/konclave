@@ -145,6 +145,8 @@ Konclave commands (deterministic; no model inference):
   /konclave use <conversation>                        Select the implicit conversation.
   /konclave mute [conversation]                       Mute automatic delivery.
   /konclave unmute [conversation]                     Resume automatic delivery.
+  /konclave wake [conversation] [requests|all]        Show or set what wakes this session.
+                                                       all adds a no-authority notice per message.
   /konclave policy status                             Show active policy metadata.
   /konclave policy propose [proposal-id] -- <source>  Compile and propose a policy.
   /konclave policy replace <digest> [proposal-id] -- <source>

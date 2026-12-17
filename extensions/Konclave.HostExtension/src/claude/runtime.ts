@@ -7,7 +7,7 @@ import {
   collaborationReplyToolName,
 } from '../collaboration-contract.js';
 import { formatLocalServiceFailure, type LocalServiceClient } from '../service/client.js';
-import { createLocalServiceDeliveryChannel } from '../service/delivery.js';
+import { createLocalServiceDeliveryChannel, readConversationWake } from '../service/delivery.js';
 import {
   coordinatorTurnCallbacks,
   createCopilotPolicyGate,
@@ -164,6 +164,7 @@ export function startServiceDelivery(input: ClaudeCodeDeliveryInput): ClaudeCode
     session: input.session,
     diagnostics: input.diagnostics,
     ...claudeTurnCallbacks(input.gate, input.onUndelivered),
+    wakeForConversation: (conversation) => readConversationWake(input.client, conversation),
   });
   const runtime = startDeliveryRuntime({ channel, coordinator, diagnostics: input.diagnostics });
   void runtime.completed.catch((error: unknown) => {

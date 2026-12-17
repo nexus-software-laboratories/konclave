@@ -9,6 +9,7 @@ import {
   createCopilotPolicyGate,
   type CopilotPolicyGate,
 } from '../src/service/policy-enforcement.js';
+import { notificationHeader } from '../src/adapter/framing.js';
 import {
   collaborationAuthorizationArgument,
   collaborationTurnTokenLabel,
@@ -434,6 +435,108 @@ describe('Copilot collaboration policy gate', () => {
     expect(error).toHaveBeenCalledWith(
       'Konclave retained a terminal update in message history; no automatic turn was started.',
     );
+  });
+
+  describe('wake notifications', () => {
+    function wakeHarness(
+      wake: () => Promise<'requests' | 'all'>,
+      budget?: Parameters<typeof createDeliveryCoordinator>[0]['budget'],
+    ) {
+      const request = vi.fn();
+      const gate = createCopilotPolicyGate(client(request));
+      const channelRequest = vi.fn().mockResolvedValue({ kind: 'accepted' });
+      const send = vi.fn().mockResolvedValue('turn');
+      const error = vi.fn();
+      const delivery = createDeliveryCoordinator({
+        channel: { profile: 'session-policy-gate', request: channelRequest, close() {} },
+        session: { send },
+        diagnostics: { error },
+        ...(budget ? { budget } : {}),
+        ...coordinatorTurnCallbacks(gate),
+        wakeForConversation: vi.fn(wake),
+      });
+      return { gate, request, channelRequest, send, error, delivery };
+    }
+
+    it('acknowledges history and adds a no-authority notification when wake is all', async () => {
+      const { gate, request, channelRequest, send, delivery } = wakeHarness(async () => 'all');
+      delivery.enqueue([event()]);
+      await delivery.markIdle();
+      expect(channelRequest).toHaveBeenCalledWith(expect.objectContaining({ kind: 'acknowledge' }));
+      expect(send).toHaveBeenCalledOnce();
+      const prompt: string = send.mock.calls[0]?.[0].prompt;
+      expect(prompt.startsWith(`${notificationHeader}\n`)).toBe(true);
+      expect(prompt).toContain('review the contract');
+      expect(delivery.outstanding).toBe(false);
+
+      gate.observePrompt(prompt);
+      expect(
+        await gate.hooks.onPreToolUse?.(
+          hookInput('send_message', {
+            conversation_id: conversation,
+            message_id: '44'.repeat(16),
+            text: 'reply',
+          }),
+          { sessionId: 'session' },
+        ),
+      ).toMatchObject({ permissionDecision: 'deny' });
+      expect(gate.lastDecision).toBe('notification_turn');
+      expect(request).not.toHaveBeenCalled();
+    });
+
+    it('keeps the default history-only behavior when wake is requests', async () => {
+      const { send, channelRequest, delivery } = wakeHarness(async () => 'requests');
+      delivery.enqueue([event()]);
+      await delivery.markIdle();
+      expect(send).not.toHaveBeenCalled();
+      expect(channelRequest).toHaveBeenCalledWith(expect.objectContaining({ kind: 'acknowledge' }));
+    });
+
+    it('does not wake for membership updates or past the turn budget', async () => {
+      const membership: DeliveredEvent = {
+        ...event(),
+        payload: { kind: 'member-removed', device: Buffer.alloc(32, 4) },
+      };
+      const first = wakeHarness(async () => 'all');
+      first.delivery.enqueue([membership]);
+      await first.delivery.markIdle();
+      expect(first.send).not.toHaveBeenCalled();
+
+      const limited = wakeHarness(async () => 'all', {
+        maxEventsPerTurn: 1,
+        maxCharactersPerTurn: 4,
+        maxTurnsPerWindow: 10,
+        maxTurnsPerConversationPerWindow: 10,
+        windowMs: 60_000,
+      });
+      limited.delivery.enqueue([event()]);
+      await limited.delivery.markIdle();
+      expect(limited.send).not.toHaveBeenCalled();
+    });
+
+    it('reports a wake-mode failure and stays history-only', async () => {
+      const { send, error, delivery } = wakeHarness(async () => Promise.reject(new Error('down')));
+      delivery.enqueue([event()]);
+      await delivery.markIdle();
+      expect(send).not.toHaveBeenCalled();
+      expect(error).toHaveBeenCalledWith(
+        expect.stringContaining('could not read a conversation wake mode'),
+      );
+    });
+
+    it('never treats a notification header as notification while a turn is pending', () => {
+      const gate = createCopilotPolicyGate(client(vi.fn()));
+      gate.activate({
+        conversation,
+        policyDigest,
+        policyName: 'contract-alignment',
+        requestMessageId: '66'.repeat(16),
+        attempt: 1,
+        turnToken: '33'.repeat(16),
+      });
+      gate.observePrompt(`${notificationHeader}\nbody`);
+      expect(gate.active).toBe(false);
+    });
   });
 
   it('does not infer an automatic request from ordinary application text', async () => {

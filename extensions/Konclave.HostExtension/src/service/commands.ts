@@ -22,6 +22,7 @@ import {
   serviceOperations,
   trustedDeviceOperations,
   verificationOperations,
+  wakeOperations,
 } from './operations.js';
 import {
   PairingHandoffError,
@@ -419,6 +420,8 @@ const helpLines = [
   '  /konclave use <conversation>                        Select the implicit conversation.',
   '  /konclave mute [conversation]                       Mute automatic delivery.',
   '  /konclave unmute [conversation]                     Resume automatic delivery.',
+  '  /konclave wake [conversation] [requests|all]        Show or set what wakes this session.',
+  '                                                       all adds a no-authority notice per message.',
   ...policyHelpLines,
 ];
 
@@ -3883,6 +3886,37 @@ export function createKonclaveCommands(dependencies: CommandDependencies): Regis
         });
         await presentation.write(
           `automatic delivery ${subcommand === 'unmute' ? 'resumed' : 'muted'} for ${bounded(conversationId)}`,
+        );
+        return;
+      }
+      case 'wake': {
+        const usage = '/konclave wake [conversation] [requests|all]';
+        const { conversationId, remainingIdentifiers } = await resolveConversationArguments(
+          client,
+          parseCommandArguments(argumentsText),
+          0,
+          1,
+          usage,
+        );
+        const requested = remainingIdentifiers[0];
+        if (requested !== undefined && requested !== 'requests' && requested !== 'all') {
+          throw new Error(`usage: ${usage}`);
+        }
+        const result = await client.request(
+          requested === undefined ? wakeOperations.get : wakeOperations.set,
+          requested === undefined
+            ? { conversation_id: conversationId }
+            : { conversation_id: conversationId, wake: requested },
+        );
+        const wake = isRecord(result) ? result.wake : undefined;
+        if (wake !== 'requests' && wake !== 'all') {
+          throw new Error('the local service wake mode is malformed');
+        }
+        await presentation.write(
+          `wake for ${bounded(conversationId)}: ${wake}` +
+            (wake === 'all'
+              ? ' (every message adds a notification with no reply or work authority)'
+              : ' (only policy-authorized requests start turns)'),
         );
         return;
       }
