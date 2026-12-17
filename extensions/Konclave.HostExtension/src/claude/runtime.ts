@@ -236,6 +236,7 @@ function createConnectedSession(
             'did not start. Restart Claude Code with the Konclave channel enabled.',
         );
         delivery?.stop();
+        delivery = null;
       },
     });
     return delivery;

@@ -16,6 +16,10 @@ describe('unwrapChannelPrompt', () => {
     ).toBe('body\nline');
   });
 
+  it('unwraps any channel source, leaving authority to the trusted header', () => {
+    expect(unwrapChannelPrompt('<channel source="other" kind="x">\nbody\n</channel>')).toBe('body');
+  });
+
   it('accepts the plugin-scoped server name', () => {
     expect(
       unwrapChannelPrompt('<channel source="plugin:konclave:konclave" a="b">\nbody\n</channel>'),
@@ -24,7 +28,6 @@ describe('unwrapChannelPrompt', () => {
 
   it.each([
     'plain prompt',
-    '<channel source="other" kind="x">\nbody\n</channel>',
     '<channel source="konclave" kind="x">body</channel>',
     '<channel source="konclave">\nbody',
   ])('rejects %s', (prompt) => {

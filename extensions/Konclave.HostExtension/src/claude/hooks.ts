@@ -18,32 +18,28 @@ export const hookToolNames = {
   stop: 'konclave_hook_stop',
 } as const;
 
-// A channel bound from a plugin may be named by its server key or its plugin-scoped name.
-const channelOpenings = [
-  `<channel source="${claudeServerName}"`,
-  `<channel source="plugin:konclave:${claudeServerName}"`,
-];
-const channelHeaderEnd = '>\n';
+const channelOpening = '<channel source="';
+const channelHeaderEnd = '">\n';
 const channelClosing = '\n</channel>';
 
 /**
- * Returns the content of one channel event from this server, or null when the prompt
- * is anything else. Attribute values come only from this server's identifier-only
- * meta keys, so the first header terminator ends the opening tag.
+ * Returns the content of one channel event, or null when the prompt is not a channel
+ * event. Any channel source is unwrapped: authority comes only from the turn token in
+ * the content's trusted header, which no other channel can know. The opening tag is
+ * assumed to end at the first quote-terminated line, which holds while attribute
+ * values contain no line breaks.
  */
 export function unwrapChannelPrompt(prompt: string): string | null {
-  const opening = channelOpenings.find((candidate) => prompt.startsWith(candidate));
-  if (opening === undefined || !prompt.endsWith(channelClosing)) {
+  if (!prompt.startsWith(channelOpening) || !prompt.endsWith(channelClosing)) {
     return null;
   }
-  const headerEnd = prompt.indexOf(channelHeaderEnd, opening.length);
-  if (
-    headerEnd < 0 ||
-    headerEnd + channelHeaderEnd.length > prompt.length - channelClosing.length
-  ) {
+  const headerEnd = prompt.indexOf(channelHeaderEnd, channelOpening.length);
+  const contentStart = headerEnd + channelHeaderEnd.length;
+  const contentEnd = prompt.length - channelClosing.length;
+  if (headerEnd < 0 || contentStart > contentEnd || prompt.slice(0, headerEnd).includes('\n')) {
     return null;
   }
-  return prompt.slice(headerEnd + channelHeaderEnd.length, prompt.length - channelClosing.length);
+  return prompt.slice(contentStart, contentEnd);
 }
 
 /** Maps a Claude Code tool name to the name the collaboration gate classifies. */
