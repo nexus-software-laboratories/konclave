@@ -123,6 +123,15 @@ unsupported harness's own skill location when the best-effort fallback is wanted
 Do not install it into Copilot CLI; the paved extension owns that harness.
 Do not copy a native executable or create a `bin/` child under the extension.
 
+## Claude Code plugin archive
+
+Each release also carries `konclave-claude-<version>.zip`, the Claude Code plugin
+(`.claude-plugin/plugin.json`, `server/claude-code.mjs`, and
+`skills/konclave/SKILL.md`) with its own provenance and SBOM. It needs the same
+installed native runtime. Until it is published through a marketplace, extract it
+and load it for one session with `claude --plugin-dir <extracted directory>`; see
+[the Claude Code plugin](../integrations/claude-code.md).
+
 ## Install the per-user runtime
 
 Installer-enabled complete release sets contain `Install-Konclave.ps1` beside the

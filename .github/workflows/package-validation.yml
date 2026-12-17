@@ -297,7 +297,19 @@ jobs:
           ) {
             throw 'Agent Plugin entry does not match the release manifest.'
           }
+          $claudeArtifacts = @(
+            $release.artifacts |
+              Where-Object { [string]$_.id -ceq 'konclave-claude-plugin' }
+          )
+          if (
+            $claudeArtifacts.Count -ne 1 -or
+            [string]$claudeArtifacts[0].kind -cne 'plugin' -or
+            [string]$claudeArtifacts[0].target -cne 'portable'
+          ) {
+            throw 'Claude Code plugin entry does not match the release manifest.'
+          }
           "file-name=$($artifacts[0].fileName)" >>$env:GITHUB_OUTPUT
+          "claude-file-name=$($claudeArtifacts[0].fileName)" >>$env:GITHUB_OUTPUT
           "node=$($release.release.toolchains.node)" >>$env:GITHUB_OUTPUT
       - uses: ./.github/actions/setup-node
         with:
@@ -330,6 +342,21 @@ jobs:
             -Target portable `
             -BuildKind plugin `
             -OutputPath "$archive.intoto.jsonl"
+          $claudeArchive = Join-Path $releaseRoot '${{ steps.plugin-contract.outputs.claude-file-name }}'
+          Copy-Item (
+            Join-Path `
+              'extensions' `
+              'Konclave.HostExtension' `
+              'build' `
+              'outputs' `
+              '${{ steps.plugin-contract.outputs.claude-file-name }}'
+          ) $claudeArchive
+          ./scripts/packaging/New-ReleaseProvenance.ps1 `
+            -ArtifactPath $claudeArchive `
+            -ArtifactId konclave-claude-plugin `
+            -Target portable `
+            -BuildKind plugin `
+            -OutputPath "$claudeArchive.intoto.jsonl"
       - name: Upload unsigned Agent Plugin candidate
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -636,21 +663,32 @@ jobs:
           finally {
             Pop-Location
           }
-          $pluginArtifact = @(
+          # Both plugin bundles are built from the same extension package, so they share
+          # its production dependency SBOM under their own component names.
+          $pluginComponents = @{
+            'konclave-agent-plugin' = 'konclave-copilot-plugin'
+            'konclave-claude-plugin' = 'konclave-claude-plugin'
+          }
+          $pluginArtifacts = @(
             $release.artifacts |
               Where-Object { [string]$_.kind -ceq 'plugin' }
           )
-          if ($pluginArtifact.Count -ne 1) {
-            throw 'Release manifest must contain one Agent Plugin.'
+          if ($pluginArtifacts.Count -ne $pluginComponents.Count) {
+            throw 'Release manifest must contain the Agent Plugin and the Claude Code plugin.'
           }
-          $pluginSbomPath = Join-Path `
-            'target/release-set' `
-            "$($pluginArtifact[0].fileName).cdx.json"
-          ./scripts/packaging/Normalize-CycloneDx.ps1 `
-            -InputPath $rawPluginSbom `
-            -OutputPath $pluginSbomPath `
-            -ComponentName 'konclave-copilot-plugin' `
-            -ComponentVersion $version
+          foreach ($pluginArtifact in $pluginArtifacts) {
+            $componentName = $pluginComponents[[string]$pluginArtifact.id]
+            if (-not $componentName) {
+              throw "Unsupported plugin artifact: $($pluginArtifact.id)"
+            }
+            ./scripts/packaging/Normalize-CycloneDx.ps1 `
+              -InputPath $rawPluginSbom `
+              -OutputPath (
+                Join-Path 'target/release-set' "$($pluginArtifact.fileName).cdx.json"
+              ) `
+              -ComponentName $componentName `
+              -ComponentVersion $version
+          }
           Remove-Item -LiteralPath $rawPluginSbom -Force
       - name: Assemble and verify complete release set
         shell: pwsh

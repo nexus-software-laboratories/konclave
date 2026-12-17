@@ -32,3 +32,14 @@ export function createAgentExtensionPackage(pluginManifest, packageManifest) {
 export function getArchivePath(pluginManifest) {
   return `build/outputs/${pluginManifest.name}-${pluginManifest.version}.zip`;
 }
+
+export const claudePluginRoot = 'build/claude-plugin/konclave';
+export const claudePluginArchivePaths = [
+  '.claude-plugin/plugin.json',
+  'server/claude-code.mjs',
+  'skills/konclave/SKILL.md',
+];
+
+export function getClaudeArchivePath(pluginManifest) {
+  return `build/outputs/${pluginManifest.name}-claude-${pluginManifest.version}.zip`;
+}

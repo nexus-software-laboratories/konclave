@@ -8,9 +8,16 @@
 import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
-import { buildExtensionPath } from './package-contract.mjs';
+import { zipSync } from 'fflate';
 
-export const claudePluginRoot = 'build/claude-plugin/konclave';
+import {
+  buildExtensionPath,
+  claudePluginArchivePaths,
+  claudePluginRoot,
+  fixedMtime,
+  getClaudeArchivePath,
+} from './package-contract.mjs';
+
 export const claudeServerSource = `${buildExtensionPath}claude-code.mjs`;
 const serverPath = 'server/claude-code.mjs';
 const hookServer = 'plugin:konclave:konclave';
@@ -117,4 +124,22 @@ copyFileSync(claudeServerSource, join(claudePluginRoot, serverPath));
 mkdirSync(join(claudePluginRoot, 'skills', 'konclave'), { recursive: true });
 writeFileSync(join(claudePluginRoot, 'skills', 'konclave', 'SKILL.md'), commandMarkdown);
 
+// The release archive holds exactly the assembled files with a fixed timestamp, so the
+// same sources always produce the same bytes.
+const archivePath = getClaudeArchivePath(source);
+mkdirSync(dirname(archivePath), { recursive: true });
+writeFileSync(
+  archivePath,
+  zipSync(
+    Object.fromEntries(
+      claudePluginArchivePaths.map((path) => [
+        path,
+        [readFileSync(join(claudePluginRoot, ...path.split('/'))), { mtime: fixedMtime }],
+      ]),
+    ),
+    { level: 9 },
+  ),
+);
+
 console.log(`Assembled Claude Code plugin ${manifest.version} at ${claudePluginRoot}.`);
+console.log(`Packaged ${archivePath}`);
