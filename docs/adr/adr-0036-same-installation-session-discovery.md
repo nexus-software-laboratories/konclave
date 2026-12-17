@@ -97,6 +97,11 @@ The shared local service keeps an in-memory roster of discoverable sessions.
 4. MLS invitation, JoinProof, Commit and Welcome proceed through the relay exactly as
    today. Each session drives only its own state machine.
 
+`connect` does not pair again when the two sessions already share an active
+conversation: it reports and selects that conversation instead. Pairing and every new
+conversation allocate relay routes, which are a bounded resource per relay tenant, so
+repeated connects between the same sessions must not consume new routes.
+
 `local-auto-accept` is an explicit, recorded installation policy and is enabled by
 default. Under it, offers from discoverable sessions of the same installation are
 accepted without a prompt. Setup presents it as its own step; skipping the step
@@ -146,6 +151,9 @@ operator intent or recorded policy.
   same-account surfaces, which add no capability beyond what `AccountTrusted` already
   permits.
 - No protocol, relay, enrollment, or persisted wire enum changes.
+- Easier pairing makes relay route consumption more frequent. Relay routes are a
+  bounded tenant resource, so reuse of existing conversations is required, and
+  operators of busy installations may need relay-side route reclamation.
 - Session labels become visible to every same-account session that can read the
   roster. Adapters must avoid labels that leak sensitive task text.
 - Implementation must pass the security-sensitive delivery gate before integration.
@@ -156,5 +164,7 @@ operator intent or recorded policy.
   than `AccountTrusted`.
 - Tests show offers are single use, expire, and never persist.
 - Tests show each session's operations run only under its own grant.
+- Tests show a repeated connect between sessions that already share an active
+  conversation creates no new pairing.
 - An end-to-end test connects a Copilot session and a Claude Code session by label
   with relay-backed MLS membership.
