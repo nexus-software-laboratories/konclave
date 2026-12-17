@@ -185,7 +185,8 @@ describe('discovery operations', () => {
     const malformed = [
       { sessions: [{ ...docs, harness: 'generic' }] },
       { sessions: [{ ...docs, state: 'away' }] },
-      { sessions: [{ ...docs, label: ' docs ' }] },
+      { sessions: [{ ...docs, label: 'do\u0007cs' }] },
+      { sessions: [{ ...docs, label: '' }] },
       { sessions: [{ ...docs, handle: 'zz' }] },
       { sessions: 'docs' },
     ];
@@ -339,6 +340,84 @@ describe('discovery commands', () => {
       { label: 'web' },
     );
     expect(await failure('connect docs')).toContain("shares this session's profile");
+  });
+
+  it('accepts labels the service listed even when they hold unusual spacing', async () => {
+    const { client } = fakeClient({
+      [discoveryOperations.list]: () => ({ sessions: [{ ...docs, label: 'a\uFEFFb' }] }),
+    });
+    await expect(listSessions(client)).resolves.toMatchObject([{ label: 'a\uFEFFb' }]);
+  });
+
+  it('keeps mistyped tokens and URIs on the token path', async () => {
+    const { failure, request } = run(
+      {
+        ...baseHandlers(),
+        [discoveryOperations.register]: () => {
+          throw new LocalServiceError('discovery.register', 'not_authorized');
+        },
+      },
+      { label: 'web' },
+    );
+    expect(await failure('connect 000G40R40M30E209185GR38E1')).toContain(
+      '26-character pairing token',
+    );
+    expect(await failure('connect konclave://pair/nope')).toContain('26-character pairing token');
+    expect(request.mock.calls.map(([operation]) => operation)).not.toContain('discovery.connect');
+  });
+
+  it('reports an alias failure without failing a completed connection', async () => {
+    const { invoke, lines } = run(
+      {
+        ...baseHandlers([{ alias: 'stale', device_id: '99'.repeat(32), status: 'unsupported' }]),
+        [discoveryOperations.connect]: () => ({
+          status: 'offered',
+          offerId,
+          expiresInMilliseconds: 1_000,
+          to: docs,
+          pairing: pairing({
+            phase: 'completed',
+            inviter_device_id: peerDeviceId,
+            conversation_id: conversationId,
+            granted_role: 'member',
+          }),
+        }),
+        set_trusted_device_alias: () => {
+          throw new Error('alias write raced');
+        },
+      },
+      { label: 'web' },
+    );
+    await invoke('connect docs');
+    const output = lines.join('\n');
+    expect(output).toContain('no alias recorded: alias write raced');
+    expect(output).toContain(`connected to docs: ${conversationId}`);
+  });
+
+  it('treats an unsupported binding as taking its alias', async () => {
+    const { invoke, lines, request } = run(
+      {
+        ...baseHandlers([{ alias: 'docs', device_id: '99'.repeat(32), status: 'unsupported' }]),
+        [discoveryOperations.connect]: () => ({
+          status: 'offered',
+          offerId,
+          expiresInMilliseconds: 1_000,
+          to: docs,
+          pairing: pairing({
+            phase: 'completed',
+            inviter_device_id: peerDeviceId,
+            conversation_id: conversationId,
+            granted_role: 'member',
+          }),
+        }),
+      },
+      { label: 'web' },
+    );
+    await invoke('connect docs');
+    expect(lines.join('\n')).toContain('no alias recorded: docs already names another device');
+    expect(request.mock.calls.map(([operation]) => operation)).not.toContain(
+      'set_trusted_device_alias',
+    );
   });
 
   it('keeps pairing tokens on the token path', async () => {

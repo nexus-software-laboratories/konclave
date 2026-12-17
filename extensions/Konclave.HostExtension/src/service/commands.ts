@@ -2695,17 +2695,16 @@ async function recordSessionAlias(
     return;
   }
   const devices = parseTrustedDevices(await client.request(trustedDeviceOperations.list, {}));
-  const current = devices.find(
-    (device) => device.deviceId === peerDeviceId && device.status === 'active',
-  );
+  const bound = (device: { readonly status: string }) =>
+    device.status === 'active' || device.status === 'unsupported';
+  const current = devices.find((device) => device.deviceId === peerDeviceId && bound(device));
   if (current) {
     await presentation.write(`alias: ${current.alias} (kept)`);
     return;
   }
   if (
     devices.some(
-      (device) =>
-        device.alias === alias && device.status === 'active' && device.deviceId !== peerDeviceId,
+      (device) => device.alias === alias && bound(device) && device.deviceId !== peerDeviceId,
     )
   ) {
     await presentation.write(`no alias recorded: ${alias} already names another device`);
@@ -2778,7 +2777,13 @@ export function createKonclaveCommands(dependencies: CommandDependencies): Regis
       throw new Error('completed pairing is missing its peer device');
     }
     await selectActiveConversation(client, status.conversationId);
-    await recordSessionAlias(client, presentation, peerDeviceId, peerLabel);
+    try {
+      await recordSessionAlias(client, presentation, peerDeviceId, peerLabel);
+    } catch (error) {
+      await presentation.write(
+        `no alias recorded: ${error instanceof Error ? error.message : 'the alias could not be recorded'}`,
+      );
+    }
     await presentation.write(`connected to ${peerLabel}: ${status.conversationId}`);
     await presentation.detail('next: /konclave send -- <message>');
   };
@@ -3422,7 +3427,12 @@ export function createKonclaveCommands(dependencies: CommandDependencies): Regis
             await renderShortCodeVerification(presentation, verification);
             return;
           }
-          if (dependencies.discovery !== undefined && !isPairingHandoff(shortCode)) {
+          if (
+            dependencies.discovery !== undefined &&
+            !/^konclave:/iu.test(shortCode) &&
+            !isPairingHandoff(shortCode) &&
+            (await registerSession(client, dependencies.discovery)) === 'registered'
+          ) {
             await requireAccountTrusted(client);
             await connectLocalSession(shortCode, commandDeadline);
             return;

@@ -218,8 +218,13 @@ function parseSession(value: unknown): DiscoveredSession {
   if (state !== 'busy' && state !== 'idle') {
     throw malformed();
   }
-  const label = normalizeSessionLabel(value.label);
-  if (label !== value.label) {
+  const label = value.label;
+  const characters = [...label];
+  if (
+    characters.length === 0 ||
+    characters.length > maxLabelCharacters ||
+    characters.some((character) => /\p{Cc}/u.test(character))
+  ) {
     throw malformed();
   }
   return {
