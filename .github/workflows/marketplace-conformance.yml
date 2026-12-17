@@ -143,8 +143,11 @@ jobs:
               throw 'Claude Code marketplace source could not be downloaded.'
             }
           }
-          elseif (Test-Path -LiteralPath 'plugins/konclave-claude') {
-            throw 'Claude Code plugin tree exists without its marketplace catalog.'
+          elseif (
+            (Test-Path -LiteralPath 'plugins/konclave-claude') -or
+            (Test-Path -LiteralPath '.claude-plugin')
+          ) {
+            throw 'Claude Code marketplace files exist without their marketplace catalog.'
           }
           "claude=$($claudeCatalog.ToString().ToLowerInvariant())" >>$env:GITHUB_OUTPUT
           "root=$releaseRoot" >>$env:GITHUB_OUTPUT
