@@ -6864,6 +6864,7 @@ mod tests {
             ("session-discovery-a", 101),
             ("session-discovery-b", 102),
             ("session-discovery-c", 103),
+            ("session-discovery-a", 104),
         ] {
             let grant = fixture.grant(profile, seed);
             fixture.persist_grant(grant.clone()).await;
@@ -6880,7 +6881,7 @@ mod tests {
             states.push(state);
             leases.push(lease);
         }
-        let [a, b, c] = &mut states[..] else {
+        let [a, b, c, twin] = &mut states[..] else {
             unreachable!()
         };
 
@@ -6908,6 +6909,17 @@ mod tests {
                 .await
                 .unwrap();
         }
+        discovery_call(twin, 30, "discovery.register", json!({"label": "twin"}))
+            .await
+            .unwrap();
+        assert_eq!(
+            discovery_call(a, 31, "discovery.connect", json!({"label": "twin"})).await,
+            Err(LocalServiceErrorCode::Conflict),
+            "sessions sharing a profile share its device and cannot pair"
+        );
+        discovery_call(twin, 32, "discovery.unregister", json!({}))
+            .await
+            .unwrap();
         let listed = discovery_call(a, 6, "discovery.list", json!({}))
             .await
             .unwrap();
@@ -6957,22 +6969,33 @@ mod tests {
             "an offer is single use"
         );
 
-        let foreign = c
-            .handler
+        let mut foreign_capabilities = Vec::new();
+        for _ in 0..2 {
+            let created = c
+                .handler
+                .dispatch_json(
+                    "create_pairing_capability",
+                    br#"{"requested_role":"member"}"#,
+                )
+                .await
+                .unwrap();
+            let created: serde_json::Value = serde_json::from_slice(&created).unwrap();
+            foreign_capabilities.push(created["capability"].as_str().unwrap().to_owned());
+        }
+        b.handler
             .dispatch_json(
-                "create_pairing_capability",
-                br#"{"requested_role":"member"}"#,
+                "redeem_pairing_capability",
+                &serde_json::to_vec(&json!({"capability": foreign_capabilities[0]})).unwrap(),
             )
             .await
-            .unwrap();
-        let foreign: serde_json::Value = serde_json::from_slice(&foreign).unwrap();
+            .expect("the session can redeem a foreign capability directly");
         let a_handle = a.discovery_registration.as_ref().unwrap().handle();
         let b_handle = b.discovery_registration.as_ref().unwrap().handle();
         let forged = discovery
             .offer(
                 a_handle,
                 b_handle,
-                foreign["capability"].as_str().unwrap().as_bytes().to_vec(),
+                foreign_capabilities[1].as_bytes().to_vec(),
             )
             .unwrap();
         assert_eq!(

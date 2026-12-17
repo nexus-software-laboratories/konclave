@@ -294,6 +294,10 @@ impl LocalDiscovery {
             .find(|view| view.handle == target)
             .ok_or("internal")?;
         let device = *state.devices.get(&target).ok_or("internal")?;
+        // Sessions sharing one profile share its device, so they cannot pair with each other.
+        if state.devices.get(&handle) == Some(&device) {
+            return Err("discovery_self_offer");
+        }
         Ok((view, device))
     }
 
@@ -307,7 +311,13 @@ impl LocalDiscovery {
         let mut bytes = [0_u8; 16];
         fill_random(&mut bytes).map_err(|_| "internal")?;
         let now = self.now();
-        self.lock()
+        let mut state = self.lock();
+        if let Some(device) = state.devices.get(&from)
+            && state.devices.get(&to) == Some(device)
+        {
+            return Err("discovery_self_offer");
+        }
+        state
             .roster
             .offer(OfferId::from_bytes(bytes), from, to, secret, now)
             .map_err(offer_error_code)
