@@ -202,8 +202,9 @@ trusting bearer-capability possession rather than independently verified identit
 The local `AccountTrusted` two-command policy makes that tradeoff explicitly: creating
 and redeeming the capability are the two same-account approval actions, output states
 that no independent identity verification occurred, and the policy grants only
-`member`. Stronger evidence policies and administrator grants retain explicit
-approval.
+`member`. ADR 0036 local offers replace the second action with one acceptance or the
+recorded `local-auto-accept` policy, under the same `member`-only grant. Stronger
+evidence policies and administrator grants retain explicit approval.
 
 Pairing records are encrypted before relay submission. Their clear header is
 authenticated as associated data and binds pairing, logical message, sender role,
@@ -219,6 +220,33 @@ that never completed pairing.
 Pairing capabilities never contain relay bearer credentials. Zero-setup remote
 pairing remains unavailable until a relay control plane can issue an exact-route,
 short-lived principal.
+
+### Local session roster and offers
+
+ADR 0036 adds two same-account surfaces to the shared local service, both only under
+an effective `AccountTrusted` policy and only through an authenticated exact-profile
+grant; the Generic client has neither.
+
+- The roster lists discoverable sessions of the installation: a random handle, the
+  harness kind, a bounded sanitized label, a busy or idle state, and the registration
+  time. It also keeps each session's working directory, unlisted, only to scope
+  `local-auto-accept`. It is held in memory, never persisted or sent to the relay, and
+  holds no profile, device, conversation, or message identifiers. Listed fields are
+  visible to every same-account session that can read the roster.
+- A local connection offer carries a member-only pairing capability from one session
+  to another in place of the operator's copy. It is single use, expires after a short
+  bound, is never persisted, and is redeemed by the receiving session under its own
+  grant. MLS pairing then proceeds through the relay unchanged.
+- `local-auto-accept` is a recorded installation policy that replaces the second
+  operator action with acceptance by policy. It grants only `member`, never enables
+  `session.work`, and is refused under any policy stronger than `AccountTrusted`.
+
+These add no capability that `AccountTrusted` does not already grant to a
+same-account process, which can already create and redeem capabilities through any
+session's endpoint. They do disclose labels, busy or idle state, and registration
+times to same-account sessions, and they change operator intent: with
+`local-auto-accept` enabled, any discoverable same-installation session can become a
+`member` of a new conversation with another without a prompt.
 
 ### Local persistence and platform key custody
 
@@ -400,6 +428,7 @@ internal route authority.
 | Welcome receipt substitution                                          | Reserve the add Commit envelope identifier before MLS creation, authenticate it in signed Welcome GroupInfo, and require the exact relay receipt at checkpoint and reopen                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | Invitation theft                                                      | Bind the signed invitation to an independently verified expected `DeviceId`, conversation, role, expiry, and nonce; enforce consumption in authenticated conversation state                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | Pairing capability theft                                              | Root-signed joiner offer, explicit endpoint authorization, short authorization deadline, one durable idempotent state machine, and no claim that bearer possession identifies a human                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Local roster or offer misuse by a same-account process                | AccountTrusted-only roster and offers behind exact-profile grants; no Generic access; in-memory, single-use, short-lived offers redeemable only by the addressed session; offer bound to the issuing profile; auto-accept grants only `member`, never `session.work`, and is disclosed at setup                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | Pairing record injection or replay                                    | Direction-specific AEAD keys, complete canonical-header authentication, stable logical message identifiers, reply-chain validation, and no state advance on invalid or unexpected records                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | Pairing expiry after membership commit                                | Separate completion deadline; recover the exact Welcome or issue a durable compensating MLS removal                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | Remote pairing credential escalation                                  | Never embed a wildcard or durable relay credential; require pre-provisioned access or an exact-route short-lived principal                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
@@ -465,6 +494,9 @@ internal route authority.
 - `AccountTrusted` does not protect one session from another malicious process running
   under the same operating-system account. Exact grants contain authority but do not
   change that declared trust boundary.
+- Under the default `local-auto-accept` policy, any discoverable same-installation
+  session can become a `member` of a new conversation with another without an
+  operator action.
 - AccountTrusted storage detects rollback only against the current process high-water
   mark. Stronger cross-process or cross-restart rollback resistance requires a
   provider-owned monotonic anchor.

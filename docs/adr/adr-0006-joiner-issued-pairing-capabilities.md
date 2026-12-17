@@ -15,6 +15,10 @@ superseded_by: []
 
 # Pair sessions through joiner-issued, self-authenticating capabilities
 
+> **Current refinement:** ADR 0036 makes `local-auto-accept` a default policy for
+> same-installation offers under `AccountTrusted` only, where the capability never
+> leaves the shared local service. Every other approval keeps this decision.
+
 ## Context and scope
 
 Joining a conversation currently requires an operator to move several internal

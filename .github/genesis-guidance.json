@@ -341,6 +341,13 @@
         "owner": "project:konclave"
       },
       {
+        "path": "docs/adr/adr-0036-same-installation-session-discovery.md",
+        "title": "ADR 0036: Same-installation session discovery",
+        "section": "Architecture",
+        "order": 360,
+        "owner": "project:konclave"
+      },
+      {
         "path": "docs/protocol/compatibility.md",
         "title": "Protocol compatibility contract",
         "section": "Protocol",

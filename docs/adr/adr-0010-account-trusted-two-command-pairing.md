@@ -18,7 +18,9 @@ superseded_by: []
 > **Current refinement:** ADR 0023 keeps this authorization and orchestration
 > decision but replaces the default full-capability handoff with a 26-character
 > encrypted relay rendezvous token. Full-capability `pair`/`join` remains the recovery
-> path.
+> path. ADR 0036 adds a same-installation local offer that replaces the operator's copy
+> and the second command with one acceptance, or with the recorded
+> `local-auto-accept` policy.
 
 ## Context and scope
 
