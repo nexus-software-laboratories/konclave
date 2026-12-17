@@ -75,6 +75,9 @@ where
             authorization,
             profile_source,
             supervisor: ProfileSupervisorConfig::default(),
+            discovery_settings: installation_path
+                .parent()
+                .map(|directory| directory.join(crate::local_discovery::SETTINGS_FILE_NAME)),
         },
         shutdown,
     )

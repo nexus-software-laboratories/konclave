@@ -19,7 +19,7 @@ pub use policy::{
     authorize_discovery, decide_offer,
 };
 pub use roster::{
-    MAX_OFFERS_PER_SESSION, MAX_PENDING_OFFERS, MAX_ROSTER_SESSIONS, OFFER_LIFETIME_MILLISECONDS,
-    OfferError, OfferId, OfferSecret, OfferSummary, Roster, RosterEntry, RosterError, RosterHandle,
-    RosterView, SessionState, Timestamp,
+    MAX_OFFER_SECRET_BYTES, MAX_OFFERS_PER_SESSION, MAX_PENDING_OFFERS, MAX_ROSTER_SESSIONS,
+    OFFER_LIFETIME_MILLISECONDS, OfferError, OfferId, OfferSecret, OfferSummary, Roster,
+    RosterEntry, RosterError, RosterHandle, RosterView, SessionState, Timestamp,
 };

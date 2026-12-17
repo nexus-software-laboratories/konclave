@@ -68,12 +68,27 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo fmt --package KonclaveLocalDiscovery -- --check
+          cargo fmt \
+            --package KonclaveLocalDiscovery \
+            --package KonclaveLocalDaemon \
+            -- \
+            --check
           cargo test --locked --package KonclaveLocalDiscovery
+          cargo test \
+            --locked \
+            --package KonclaveLocalDaemon \
+            --lib \
+            local_discovery
           cargo clippy \
             --locked \
             --package KonclaveLocalDiscovery \
             --all-targets \
+            -- \
+            -D warnings
+          cargo clippy \
+            --locked \
+            --package KonclaveLocalDaemon \
+            --lib \
             -- \
             -D warnings
       - name: Verify component scope contract

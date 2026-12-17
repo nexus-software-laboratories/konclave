@@ -15,7 +15,9 @@ pub const MAX_OFFERS_PER_SESSION: usize = 4;
 /// How long an offer stays redeemable after it is created.
 pub const OFFER_LIFETIME_MILLISECONDS: u64 = 120_000;
 
-const MAX_OFFER_SECRET_BYTES: usize = 256;
+/// Largest capability an offer carries; a full pairing capability encodes to at most
+/// about 5.4 KiB of text.
+pub const MAX_OFFER_SECRET_BYTES: usize = 8 * 1024;
 
 /// Milliseconds on a monotonic clock the service owns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -71,8 +73,8 @@ impl OfferSecret {
     ///
     /// # Errors
     ///
-    /// Returns [`OfferError::InvalidSecret`] when the value is empty or longer than 256
-    /// bytes.
+    /// Returns [`OfferError::InvalidSecret`] when the value is empty or longer than
+    /// [`MAX_OFFER_SECRET_BYTES`].
     pub fn new(bytes: Vec<u8>) -> Result<Self, OfferError> {
         let bytes = Zeroizing::new(bytes);
         if bytes.is_empty() || bytes.len() > MAX_OFFER_SECRET_BYTES {

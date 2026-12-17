@@ -50,6 +50,7 @@ use crate::authorization_runtime::{
     UserPresenceGrantRequest,
 };
 use crate::clock::{SystemUnixClock, UnixClock};
+use crate::local_discovery::{DiscoveryRegistration, LocalDiscovery};
 use crate::local_failure_diagnostics::{
     ConnectionReference, FailureContext, FailureStage, record_code, record_failure,
     record_failure_at,
@@ -97,6 +98,8 @@ pub(crate) struct SharedLocalServiceConfig {
     pub(crate) authorization: Arc<LiveAuthorizationRuntime>,
     pub(crate) profile_source: Arc<dyn ProfileSource>,
     pub(crate) supervisor: ProfileSupervisorConfig,
+    /// `local-discovery.json` beside the installation document, when there is one.
+    pub(crate) discovery_settings: Option<std::path::PathBuf>,
 }
 
 /// Runs one authenticated per-user local service until shutdown.
@@ -120,6 +123,7 @@ where
         .context("binding the shared local endpoint")?;
     let ledger = Arc::new(Mutex::new(RequestLedger::default()));
     let user_presence = Arc::new(Mutex::new(UserPresenceRegistry::default()));
+    let discovery = Arc::new(LocalDiscovery::new(config.discovery_settings.clone()));
     let (stop_tx, stop_rx) = watch::channel(false);
     let mut clients = JoinSet::new();
     let mut authorization_reload =
@@ -149,6 +153,7 @@ where
                         let supervisor = Arc::clone(&supervisor);
                         let ledger = Arc::clone(&ledger);
                         let user_presence = Arc::clone(&user_presence);
+                        let discovery = Arc::clone(&discovery);
                         let stop = stop_rx.clone();
                         clients.spawn(async move {
                             serve_client(
@@ -158,6 +163,7 @@ where
                                 supervisor,
                                 ledger,
                                 user_presence,
+                                discovery,
                                 stop,
                             )
                             .await
@@ -234,6 +240,10 @@ where
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Each argument is a distinct service-wide owner the connection borrows for its lifetime."
+)]
 async fn serve_client(
     mut stream: KonclaveLocalServiceTransport::LocalServiceServerStream,
     authorization: Arc<LiveAuthorizationRuntime>,
@@ -241,6 +251,7 @@ async fn serve_client(
     supervisor: Arc<ProfileSupervisor>,
     ledger: Arc<Mutex<RequestLedger>>,
     user_presence: Arc<Mutex<UserPresenceRegistry>>,
+    discovery: Arc<LocalDiscovery>,
     mut stop: watch::Receiver<bool>,
 ) -> anyhow::Result<()> {
     let mut authorization_status = authorization.subscribe();
@@ -314,6 +325,7 @@ async fn serve_client(
                 authorization,
                 supervisor,
                 ledger,
+                discovery,
                 SessionConnection { grant, reference },
                 stop,
                 authorization_status,
@@ -328,11 +340,16 @@ struct SessionConnection {
     reference: ConnectionReference,
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Each argument is a distinct service-wide owner the session borrows for its lifetime."
+)]
 async fn serve_session_client(
     stream: KonclaveLocalServiceTransport::LocalServiceServerStream,
     authorization: Arc<LiveAuthorizationRuntime>,
     supervisor: Arc<ProfileSupervisor>,
     ledger: Arc<Mutex<RequestLedger>>,
+    discovery: Arc<LocalDiscovery>,
     connection: SessionConnection,
     mut stop: watch::Receiver<bool>,
     mut authorization_status: watch::Receiver<
@@ -381,6 +398,7 @@ async fn serve_session_client(
         profile_state,
     );
     request_state.diagnostics = Some(reference.context(FailureStage::RequestExecution, 0));
+    request_state.discovery = discovery;
     let mut state = Some(request_state);
     let mut stream = Some(stream);
     let mut sequence = 0_u64;
@@ -1308,6 +1326,8 @@ struct ClientRequestState {
     store: Arc<crate::persistence::ProfileStore>,
     delivery: Option<DeliveryAttachment>,
     collaboration_send_authorizations: HashMap<[u8; 16], CollaborationSendAuthorization>,
+    discovery: Arc<LocalDiscovery>,
+    discovery_registration: Option<DiscoveryRegistration>,
     shutdown: watch::Receiver<bool>,
     profile_state: watch::Receiver<ProfileRunState>,
     connection_interrupted: bool,
@@ -1334,6 +1354,8 @@ impl ClientRequestState {
             services,
             delivery: None,
             collaboration_send_authorizations: HashMap::new(),
+            discovery: Arc::new(LocalDiscovery::new(None)),
+            discovery_registration: None,
             shutdown,
             profile_state,
             connection_interrupted: false,
@@ -1978,6 +2000,9 @@ async fn dispatch_authorized_request(
             }
         }
         "send_message" => dispatch_send_message(state, request.payload()).await,
+        _ if operation.starts_with("discovery.") => {
+            dispatch_discovery(state, operation, request.payload()).await
+        }
         _ if is_tool_operation(operation) || is_command_operation(operation) => {
             state
                 .handler
@@ -1987,6 +2012,32 @@ async fn dispatch_authorized_request(
         _ => Err("unknown_operation".to_string()),
     };
     Ok(response_from_result(request.request_id(), result))
+}
+
+async fn dispatch_discovery(
+    state: &mut ClientRequestState,
+    operation: &str,
+    payload: &[u8],
+) -> Result<Vec<u8>, String> {
+    let policy = state
+        .authorization
+        .status_snapshot(state.grant.issuer_key_id(), state.grant.profile())
+        .ok_or_else(|| "authorization_unavailable".to_string())?
+        .2;
+    let context = crate::local_discovery::DiscoveryContext {
+        discovery: &state.discovery,
+        harness: state.grant.harness(),
+        effective: crate::local_discovery::effective_policy(&policy),
+        services: &state.services,
+        handler: &state.handler,
+    };
+    crate::local_discovery::dispatch(
+        context,
+        &mut state.discovery_registration,
+        operation,
+        payload,
+    )
+    .await
 }
 
 async fn run_collaboration_policy_request<F, T>(operation: F) -> Result<T, String>
@@ -2123,7 +2174,10 @@ fn is_fresh_collaboration_policy_request(operation: &str) -> bool {
 }
 
 fn required_capability(operation: &str) -> Option<SessionCapabilities> {
-    if is_tool_operation(operation) || is_command_operation(operation) {
+    if is_tool_operation(operation)
+        || is_command_operation(operation)
+        || operation.starts_with("discovery.")
+    {
         Some(SessionCapabilities::PROFILE_OPERATIONS)
     } else if operation.starts_with("delivery.") || operation.starts_with("collaboration.") {
         Some(SessionCapabilities::DELIVERY)
@@ -2948,7 +3002,9 @@ fn operation_error_code(code: &str) -> LocalServiceErrorCode {
         | "request-service conversation does not match"
         | "request-service request must target its operator"
         | "directed_request_unsupported"
-        | "directed_request_target_required" => LocalServiceErrorCode::InvalidRequest,
+        | "directed_request_target_required"
+        | "invalid_session_label"
+        | "invalid_session_workspace" => LocalServiceErrorCode::InvalidRequest,
         "unknown_operation" => LocalServiceErrorCode::UnknownOperation,
         "relay_not_configured" | "profile_unavailable" => LocalServiceErrorCode::ProfileUnavailable,
         "local_service_not_authorized"
@@ -2964,6 +3020,16 @@ fn operation_error_code(code: &str) -> LocalServiceErrorCode {
         | "request-service replies require a current locally authorized directed-request claim" => {
             LocalServiceErrorCode::NotAuthorized
         }
+        "discovery_requires_account_trusted"
+        | "discovery_disabled"
+        | "discovery_harness_not_supported" => LocalServiceErrorCode::NotAuthorized,
+        "discovery_roster_full" | "discovery_too_many_offers" => LocalServiceErrorCode::Busy,
+        "discovery_offer_expired" => LocalServiceErrorCode::DeadlineExceeded,
+        "discovery_not_registered"
+        | "discovery_self_offer"
+        | "discovery_offer_pending"
+        | "discovery_offer_not_found"
+        | "discovery_offer_binding_mismatch" => LocalServiceErrorCode::Conflict,
         "profile_suspended" => LocalServiceErrorCode::ProfileSuspended,
         "issuer_disabled" => LocalServiceErrorCode::IssuerDisabled,
         "required_evidence_unavailable" => LocalServiceErrorCode::RequiredEvidenceUnavailable,
@@ -5540,6 +5606,8 @@ mod tests {
     use sha2::Digest as _;
     use tokio::sync::oneshot;
 
+    use serde_json::json;
+
     use super::{SharedLocalServiceConfig, run_shared_local_service_until};
     use crate::authorization_runtime::{
         AUTHORIZATION_OBSERVATION_BOUND, AuthorizationRuntimeStatus, LiveAuthorizationRuntime,
@@ -5776,6 +5844,7 @@ mod tests {
                     Arc::clone(&self.supervisor),
                     Arc::clone(&self.ledger),
                     Arc::clone(&self.presence),
+                    Arc::new(super::LocalDiscovery::new(None)),
                     self.stop.subscribe(),
                 ))
             };
@@ -5984,6 +6053,7 @@ mod tests {
                 authorization,
                 profile_source,
                 supervisor: ProfileSupervisorConfig::default(),
+                discovery_settings: None,
             }
         }
 
@@ -6735,6 +6805,200 @@ mod tests {
             super::begin_request(&ledger, key, &request),
             super::LedgerDecision::ShuttingDown
         ));
+    }
+
+    async fn discovery_call(
+        state: &mut super::ClientRequestState,
+        seed: u8,
+        operation: &str,
+        payload: serde_json::Value,
+    ) -> Result<serde_json::Value, LocalServiceErrorCode> {
+        let request = ledger_request(seed, operation, serde_json::to_vec(&payload).unwrap());
+        match super::dispatch_request(state, &request).await {
+            LocalServiceResponse::Success { payload, .. } => {
+                Ok(serde_json::from_slice(&payload).unwrap())
+            }
+            LocalServiceResponse::Failure { code, .. } => Err(code),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn local_discovery_connects_sessions_only_under_their_own_grants() {
+        let fixture = Fixture::new().await;
+        let settings = fixture
+            .installation_path
+            .parent()
+            .unwrap()
+            .join(crate::local_discovery::SETTINGS_FILE_NAME);
+        let discovery = Arc::new(super::LocalDiscovery::new(Some(settings.clone())));
+        let enrollment_token = [12_u8; KonclaveClientLibrary::RelayEnrollmentCredential::LENGTH];
+        let relay = crate::test_support::TestRelay::start_enrollment(enrollment_token).await;
+        let relay_installation = KonclaveClientLibrary::RelayInstallationConfig::new(
+            KonclaveClientLibrary::RelayEndpoint::parse(&relay.endpoint).unwrap(),
+            KonclaveClientLibrary::RelayEnrollmentSourceConfig::ExternalFile {
+                path: fixture.root.path().join("enrollment.credential"),
+            },
+        )
+        .unwrap();
+        relay_installation
+            .create_external_credential(
+                &KonclaveClientLibrary::RelayEnrollmentCredential::from_bytes(enrollment_token),
+            )
+            .unwrap();
+        std::fs::write(
+            fixture
+                .root
+                .root()
+                .join(KonclaveClientLibrary::RELAY_INSTALLATION_CONFIG_FILE),
+            relay_installation.encode().unwrap(),
+        )
+        .unwrap();
+        let config = fixture.config();
+        let supervisor =
+            super::ProfileSupervisor::new(config.profile_source, config.supervisor).unwrap();
+        let ledger = Arc::new(Mutex::new(super::RequestLedger::default()));
+        let (_stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let mut leases = Vec::new();
+        let mut states = Vec::new();
+        for (profile, seed) in [
+            ("session-discovery-a", 101),
+            ("session-discovery-b", 102),
+            ("session-discovery-c", 103),
+        ] {
+            let grant = fixture.grant(profile, seed);
+            fixture.persist_grant(grant.clone()).await;
+            let lease = supervisor.attach(profile).await.unwrap();
+            let mut state = super::ClientRequestState::new(
+                Arc::clone(&ledger),
+                Arc::clone(&fixture.authorization),
+                grant,
+                lease.services().unwrap(),
+                stop_rx.clone(),
+                lease.watch_run_state(),
+            );
+            state.discovery = Arc::clone(&discovery);
+            states.push(state);
+            leases.push(lease);
+        }
+        let [a, b, c] = &mut states[..] else {
+            unreachable!()
+        };
+
+        assert_eq!(
+            discovery_call(a, 1, "discovery.register", json!({"label": "api"})).await,
+            Err(LocalServiceErrorCode::NotAuthorized),
+            "a missing settings file leaves discovery off"
+        );
+        std::fs::write(
+            &settings,
+            br#"{"schemaVersion":1,"enabled":true,"autoAccept":{"enabled":true,"scope":"all"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            discovery_call(a, 2, "discovery.list", json!({})).await,
+            Err(LocalServiceErrorCode::Conflict),
+            "an unregistered session cannot read the roster"
+        );
+        for (state, seed, label) in [
+            (&mut *a, 3, "api"),
+            (&mut *b, 4, "docs"),
+            (&mut *c, 5, "web"),
+        ] {
+            discovery_call(state, seed, "discovery.register", json!({"label": label}))
+                .await
+                .unwrap();
+        }
+        let listed = discovery_call(a, 6, "discovery.list", json!({}))
+            .await
+            .unwrap();
+        let labels = listed["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|session| session["label"].as_str().unwrap().to_owned())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(labels, ["docs", "web"].map(str::to_owned).into());
+        assert!(listed.to_string().find("workspace").is_none());
+
+        let unresolved = discovery_call(a, 7, "discovery.connect", json!({"label": "nope"}))
+            .await
+            .unwrap();
+        assert_eq!(unresolved["status"], "unresolved");
+        assert_eq!(unresolved["reason"], "not_found");
+
+        let offered = discovery_call(a, 8, "discovery.connect", json!({"label": "DOCS"}))
+            .await
+            .unwrap();
+        assert_eq!(offered["status"], "offered", "{offered}");
+        assert_eq!(offered["pairing"]["requested_role"], "member");
+        assert!(!offered.to_string().contains("capability"));
+        let offer_id = offered["offerId"].as_str().unwrap().to_owned();
+
+        assert_eq!(
+            discovery_call(c, 9, "discovery.accept", json!({"offerId": offer_id})).await,
+            Err(LocalServiceErrorCode::Conflict),
+            "only the addressed session can redeem an offer"
+        );
+        let pending = discovery_call(b, 10, "discovery.offers", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(pending["offers"][0]["offerId"], offer_id.as_str());
+        assert_eq!(pending["offers"][0]["decision"], "accept");
+        assert_eq!(pending["offers"][0]["from"]["label"], "api");
+
+        let redeemed = discovery_call(b, 11, "discovery.accept", json!({"offerId": offer_id}))
+            .await
+            .unwrap();
+        assert_eq!(redeemed["local_role"], "inviter");
+        assert_eq!(redeemed["requested_role"], "member");
+        assert_eq!(
+            discovery_call(b, 12, "discovery.accept", json!({"offerId": offer_id})).await,
+            Err(LocalServiceErrorCode::Conflict),
+            "an offer is single use"
+        );
+
+        let foreign = c
+            .handler
+            .dispatch_json(
+                "create_pairing_capability",
+                br#"{"requested_role":"member"}"#,
+            )
+            .await
+            .unwrap();
+        let foreign: serde_json::Value = serde_json::from_slice(&foreign).unwrap();
+        let a_handle = a.discovery_registration.as_ref().unwrap().handle();
+        let b_handle = b.discovery_registration.as_ref().unwrap().handle();
+        let forged = discovery
+            .offer(
+                a_handle,
+                b_handle,
+                foreign["capability"].as_str().unwrap().as_bytes().to_vec(),
+            )
+            .unwrap();
+        assert_eq!(
+            discovery_call(
+                b,
+                13,
+                "discovery.accept",
+                json!({"offerId": forged.id.to_hex()})
+            )
+            .await,
+            Err(LocalServiceErrorCode::Conflict),
+            "a capability from another profile cannot complete an offer"
+        );
+
+        std::fs::write(
+            &settings,
+            br#"{"schemaVersion":1,"enabled":false,"autoAccept":{"enabled":true,"scope":"all"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            discovery_call(a, 14, "discovery.list", json!({})).await,
+            Err(LocalServiceErrorCode::NotAuthorized),
+            "turning discovery off stops every operation"
+        );
+        drop(states);
+        drop(leases);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

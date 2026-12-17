@@ -389,6 +389,7 @@ dependencies = [
  "KonclaveCryptographicCore",
  "KonclaveDomainCore",
  "KonclaveLocalAuthorizationStore",
+ "KonclaveLocalDiscovery",
  "KonclaveLocalServiceTransport",
  "KonclaveProtocolContracts",
  "KonclaveRelayCore",
