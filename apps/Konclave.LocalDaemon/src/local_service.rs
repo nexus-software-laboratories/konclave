@@ -6900,6 +6900,20 @@ mod tests {
             Err(LocalServiceErrorCode::Conflict),
             "an unregistered session cannot read the roster"
         );
+        let first = discovery_call(a, 33, "discovery.register", json!({"label": "api"}))
+            .await
+            .unwrap();
+        let repeated = discovery_call(a, 34, "discovery.register", json!({"label": " api "}))
+            .await
+            .unwrap();
+        assert_eq!(
+            first, repeated,
+            "an identical registration keeps its handle"
+        );
+        let renamed = discovery_call(a, 35, "discovery.register", json!({"label": "api-renamed"}))
+            .await
+            .unwrap();
+        assert_ne!(first, renamed, "a changed label registers again");
         for (state, seed, label) in [
             (&mut *a, 3, "api"),
             (&mut *b, 4, "docs"),

@@ -227,6 +227,26 @@ impl LocalDiscovery {
     }
 
     /// Adds the caller and returns a guard that removes it when the connection ends.
+    /// Returns whether the session is already listed with exactly this label and
+    /// workspace, so a repeated registration can keep its handle and pending offers.
+    pub(crate) fn is_registered_as(
+        &self,
+        handle: RosterHandle,
+        label: &str,
+        workspace: Option<&str>,
+    ) -> bool {
+        let (Ok(label), Ok(workspace)) = (
+            SessionLabel::new(label),
+            workspace.map(WorkspaceKey::new).transpose(),
+        ) else {
+            return false;
+        };
+        self.lock()
+            .roster
+            .entry(handle)
+            .is_some_and(|entry| entry.label == label && entry.workspace == workspace)
+    }
+
     pub(crate) fn register(
         self: &Arc<Self>,
         harness: HarnessKind,
@@ -505,6 +525,15 @@ pub(crate) async fn dispatch(
     authorize(&settings, context.effective, context.harness).map_err(str::to_string)?;
     if operation == "discovery.register" {
         let request: RegisterRequest = parse(payload)?;
+        if let Some(existing) = registration.as_ref()
+            && context.discovery.is_registered_as(
+                existing.handle(),
+                &request.label,
+                request.workspace.as_deref(),
+            )
+        {
+            return encode(&json!({ "handle": existing.handle().to_hex() }));
+        }
         let device = context
             .services
             .conversations()
