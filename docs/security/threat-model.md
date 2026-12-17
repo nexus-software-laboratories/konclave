@@ -228,10 +228,11 @@ an effective `AccountTrusted` policy and only through an authenticated exact-pro
 grant; the Generic client has neither.
 
 - The roster lists discoverable sessions of the installation: a random handle, the
-  harness kind, a bounded sanitized label, and a busy, idle, or absent state. It is
-  held in memory, never persisted or sent to the relay, and holds no profile, device,
-  conversation, or message identifiers. Labels are visible to every same-account
-  session that can read the roster.
+  harness kind, a bounded sanitized label, a busy or idle state, and the registration
+  time. It also keeps each session's working directory, unlisted, only to scope
+  `local-auto-accept`. It is held in memory, never persisted or sent to the relay, and
+  holds no profile, device, conversation, or message identifiers. Listed fields are
+  visible to every same-account session that can read the roster.
 - A local connection offer carries a member-only pairing capability from one session
   to another in place of the operator's copy. It is single use, expires after a short
   bound, is never persisted, and is redeemed by the receiving session under its own
@@ -243,9 +244,9 @@ grant; the Generic client has neither.
 These add no capability that `AccountTrusted` does not already grant to a
 same-account process, which can already create and redeem capabilities through any
 session's endpoint. They do disclose labels, busy or idle state, and registration
-times to same-account sessions, and they change operator intent: with `local-auto-accept` enabled,
-any discoverable same-installation session can become a `member` of a new
-conversation with another without a prompt.
+times to same-account sessions, and they change operator intent: with
+`local-auto-accept` enabled, any discoverable same-installation session can become a
+`member` of a new conversation with another without a prompt.
 
 ### Local persistence and platform key custody
 

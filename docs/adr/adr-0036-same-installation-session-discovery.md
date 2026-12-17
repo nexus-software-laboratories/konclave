@@ -148,7 +148,9 @@ lowercased, every run of characters other than ASCII letters and digits becomes 
 hyphen, leading and trailing hyphens are dropped, and the result is cut to 32 bytes
 without a trailing hyphen. When the result is empty, or the alias already names a
 different active root, no alias is recorded and the result says so; ADR 0025 never
-lets an alias move to another root implicitly. Later sends and requests can target
+lets an alias move to another root implicitly. When the peer's root already has an
+active alias, that alias is kept and nothing is recorded, because renaming a root is
+explicit. Later sends and requests can target
 the alias instead of a device identifier.
 
 ## Serious alternatives
@@ -203,8 +205,8 @@ operator intent or recorded policy.
 - Tests show a session that opted out is neither listed nor addressable, that roster
   entries list no working directory or identifier, and that nothing from the roster
   reaches the relay or logs.
-- Tests cover label normalization, bounds, ambiguous labels, and alias derivation
-  collisions.
+- Tests cover label normalization, bounds, ambiguous labels, alias derivation
+  collisions, and peers that already have an alias.
 - Tests show a repeated connect between sessions that already share an active
   conversation creates no new pairing.
 - An end-to-end test connects a Copilot session and a Claude Code session by label
