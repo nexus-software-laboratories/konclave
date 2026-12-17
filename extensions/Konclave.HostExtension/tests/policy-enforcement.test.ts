@@ -5,6 +5,7 @@ import type { DeliveredEvent } from '../src/adapter/session.js';
 import type { LocalServiceClient } from '../src/service/client.js';
 import { attachLocalFailure } from '../src/service/failure-diagnostics.js';
 import {
+  coordinatorTurnCallbacks,
   createCopilotPolicyGate,
   type CopilotPolicyGate,
 } from '../src/service/policy-enforcement.js';
@@ -346,6 +347,56 @@ describe('Copilot collaboration policy gate', () => {
       collaboration_authorization: 'aa'.repeat(16),
       reply_to_message_id: '66'.repeat(16),
     });
+  });
+
+  it('reserves the reply evaluation so concurrent sends cannot both be authorized', async () => {
+    let resolveEvaluation: (value: unknown) => void = () => undefined;
+    const request = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveEvaluation = resolve;
+        }),
+    );
+    const gate = createCopilotPolicyGate(client(request));
+    activateGate(gate);
+    const send = (messageId: string) =>
+      gate.hooks.onPreToolUse?.(
+        hookInput('send_message', {
+          conversation_id: conversation,
+          message_id: messageId,
+          text: 'reply',
+        }),
+        { sessionId: 'session' },
+      );
+    const first = send('44'.repeat(16));
+    const second = await send('45'.repeat(16));
+    expect(second).toMatchObject({ permissionDecision: 'deny' });
+    expect(gate.lastDecision).toBe('send_authorization_pending');
+    resolveEvaluation({ decision: 'allow', authorization: 'aa'.repeat(16) });
+    await expect(first).resolves.toMatchObject({ modifiedArgs: expect.any(Object) });
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+  it('drops an unused reply authorization at the next turn boundary', async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValue({ decision: 'allow', authorization: 'aa'.repeat(16) });
+    const gate = createCopilotPolicyGate(client(request));
+    const reply = () =>
+      gate.hooks.onPreToolUse?.(
+        hookInput('send_message', {
+          conversation_id: conversation,
+          message_id: '44'.repeat(16),
+          text: 'reply',
+        }),
+        { sessionId: 'session' },
+      );
+    activateGate(gate);
+    await expect(reply()).resolves.toMatchObject({ modifiedArgs: expect.any(Object) });
+    gate.clear();
+    activateGate(gate);
+    await expect(reply()).resolves.toMatchObject({ modifiedArgs: expect.any(Object) });
+    expect(request).toHaveBeenCalledTimes(2);
   });
 
   it('keeps terminal delivery out of model turns', async () => {
@@ -866,5 +917,37 @@ describe('Copilot collaboration policy gate', () => {
         { sessionId: 'session' },
       ),
     ).resolves.toMatchObject({ permissionDecision: 'deny' });
+  });
+});
+
+describe('coordinatorTurnCallbacks', () => {
+  it('forwards every coordinator turn callback to the gate', async () => {
+    const authorization = {
+      conversation,
+      policyDigest,
+      policyName: 'contract-alignment',
+      requestMessageId: '66'.repeat(16),
+      attempt: 1,
+      turnToken: '33'.repeat(16),
+    };
+    const gate = {
+      authorizeTurn: vi.fn(async () => null),
+      completeTurn: vi.fn(async () => 'completed-response' as const),
+      canCompleteTurn: vi.fn(() => true),
+      activate: vi.fn(),
+      clear: vi.fn(),
+    } as unknown as CopilotPolicyGate;
+    const callbacks = coordinatorTurnCallbacks(gate);
+    const events = [requestEvent()];
+    await expect(callbacks.authorizeTurn(events)).resolves.toBeNull();
+    await expect(callbacks.completeAuthorizedTurn(authorization)).resolves.toBe(
+      'completed-response',
+    );
+    expect(callbacks.canCompleteAuthorizedTurn(authorization)).toBe(true);
+    callbacks.activateAuthorizedTurn(authorization);
+    callbacks.clearAuthorizedTurn();
+    expect(gate.authorizeTurn).toHaveBeenCalledWith(events);
+    expect(gate.activate).toHaveBeenCalledWith(authorization);
+    expect(gate.clear).toHaveBeenCalledOnce();
   });
 });

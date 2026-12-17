@@ -10,16 +10,16 @@ and uses the same installer-owned configuration and evidence policy.
 The plugin provides:
 
 - the bounded Konclave agent tools, generated from the same router fixture as the
-  Copilot tools, over one per-session MCP server; and
+  Copilot tools, over one per-session MCP server;
+- automatic delivery of policy-authorized collaboration requests through a Claude
+  Code channel, under the same contract as Copilot (see
+  [delivery](#delivery));
+- collaboration-policy enforcement for every tool during an authorized turn; and
 - a fail-closed degraded mode when the shared service is unavailable.
 
-It does not yet provide automatic delivery of incoming messages, deterministic
-`/konclave` commands, or collaboration-policy hooks. Peer messages are visible only
-when the model calls a read tool. Until automatic delivery exists, the plugin starts
-no collaboration turns, so no tool-call policy gate is required.
-
-There is no marketplace publication yet. Load a locally built plugin as described
-below.
+It does not yet provide deterministic `/konclave` commands, the opt-in
+`wake: all` conversation setting, or marketplace publication. Load a locally built
+plugin as described below.
 
 ## Load a development build
 
@@ -36,6 +36,12 @@ The build assembles `build/claude-plugin/konclave/` containing
 ```shell
 claude --plugin-dir <repository>/extensions/Konclave.HostExtension/build/claude-plugin/konclave
 ```
+
+Channels are a Claude Code research preview. Until the plugin is on the channel
+allowlist, automatic delivery needs `--dangerously-load-development-channels`
+naming the plugin's channel. Without it the tools still work; the first authorized
+request whose prompt does not start is released, not acknowledged, and automatic
+delivery stops for that session (see [delivery](#delivery)).
 
 The session requires an initialized installation (see
 [installation](../distribution/installation.md)). Claude Code lists the tools as
@@ -62,10 +68,52 @@ installed native helper. Harness metadata is not attestation; see
 [harness attestation](../development/harness-attestation.md). A connection failure
 never falls back to another profile, harness, or weaker evidence.
 
+## Delivery
+
+[ADR 0035](../adr/adr-0035-claude-code-collaboration-delivery.md) records the
+design. The plugin reuses the Copilot delivery coordinator unchanged:
+
+- Ordinary text, membership, and policy events are history-only. They are
+  acknowledged without starting a turn and stay readable through the read tools.
+- A directed request to this device, or an answer to its own request, starts a turn
+  only when the active collaboration policy authorizes it. The server pushes the
+  framed request as one `notifications/claude/channel` event.
+- Claiming starts only after the first `UserPromptSubmit` hook call reaches the
+  server, which proves the hooks that gate delivered turns are running. If plugin
+  hooks are disabled, nothing is ever delivered.
+- Claude Code does not acknowledge channel events. A `UserPromptSubmit` hook
+  passes the submitted prompt to the server; the turn becomes active only when that
+  prompt carries the current turn token in its trusted header. An authorized turn
+  whose prompt does not start before its deadline has no acceptance evidence: the
+  plugin refuses to complete it, so the coordinator releases the event for later
+  delivery instead of acknowledging it, and automatic delivery stops for the rest of
+  the session.
+- A `Stop` hook marks the session idle, which completes the active turn and lets
+  the next event be delivered.
+
+Hooks are `mcp_tool` hooks that call internal `konclave_hook_*` tools on the
+plugin's own server, so they share its grant and turn state without another local
+endpoint. A direct model call to a hook tool is denied.
+
+## Policy enforcement
+
+During an authorized turn, a `PreToolUse` hook evaluates every tool call through
+`collaboration.action.evaluate`. It fails closed: an unmapped tool, a descendant
+agent, a malformed argument, or an unavailable service denies the call. Outside a
+turn the hook returns no decision and native permissions apply unchanged. The hook
+never grants permission; an allowed call still goes through Claude Code's own
+permission checks.
+
+`send_message` is marked `anthropic/alwaysLoad` so a reply-only turn can always
+reach it. Its one-use reply authorization is attached inside the server after the
+pre-tool hook approved the exact arguments, and a model-supplied
+`collaboration_authorization` argument is refused.
+
 ## Degraded mode
 
 When the session identifier is missing or the service cannot be reached, the server
-still completes the MCP handshake but registers no tools. Its instructions tell the
+still completes the MCP handshake but registers only the inert hook endpoints,
+which return no decision so the fail-closed hook cannot block unrelated tools. Its instructions tell the
 user to run the installed `Install-Konclave.ps1 -Action Status`, repair the native
 runtime, and restart Claude Code. A bounded diagnostic is written to stderr.
 
