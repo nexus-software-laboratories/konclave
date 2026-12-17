@@ -536,7 +536,11 @@ export function createCopilotPolicyGate(
         active = { kind: 'blocked', authorization: active.authorization };
         return;
       }
-      if (pending === null && delayed === null && prompt.startsWith(`${notificationHeader}\n`)) {
+      // Checked before pending and delayed authorization: a notification prompt never
+      // carries a turn token, so falling through would leave the turn with no gate.
+      // Only the local coordinator emits this prefix; peer text sits inside the
+      // untrusted block below it.
+      if (prompt.startsWith(`${notificationHeader}\n`)) {
         active = { kind: 'notification', authorization: null };
         return;
       }

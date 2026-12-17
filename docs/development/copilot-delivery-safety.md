@@ -184,11 +184,18 @@ Under `all`, an ordinary text message is still acknowledged as retained history 
 as under `requests`. The adapter then additionally starts one notification turn that
 quotes the message as untrusted content. A notification carries no reply, work, or
 tool authority: the policy gate recognizes the notification prompt and denies every
-tool call until the session is idle again. Notification turns consume the same
-overall and per-conversation wake budget as directed requests; a message over the
-character budget, membership and policy updates, and muted conversations never wake.
-A notification is a best-effort nudge, not a delivery: its message was already
-acknowledged into history before the notification was sent.
+tool call until the session is idle again. The gate recognizes a notification prompt
+before any pending authorization, so a notification that starts ahead of a queued
+directed request is still gated, and that request then fails closed.
+
+Notification turns consume the same overall and per-conversation wake budget as
+directed requests, so a busy `all` conversation can delay directed requests in the
+same window; they stay claimed and are not lost. A message over the character budget,
+membership and policy updates, and muted conversations never wake; a message skipped
+for budget reasons is reported as a local diagnostic. A notification that does not
+start within the prompt-start timeout stops holding delivery. A notification is a
+best-effort nudge, not a delivery: its message was already acknowledged into history
+before the notification was sent.
 
 ## Bursts and wake budgets
 

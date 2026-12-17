@@ -9,7 +9,8 @@ import {
   createCopilotPolicyGate,
   type CopilotPolicyGate,
 } from '../src/service/policy-enforcement.js';
-import { notificationHeader } from '../src/adapter/framing.js';
+import { frameNotification, notificationHeader } from '../src/adapter/framing.js';
+import { unwrapChannelPrompt } from '../src/claude/hooks.js';
 import {
   collaborationAuthorizationArgument,
   collaborationTurnTokenLabel,
@@ -441,6 +442,7 @@ describe('Copilot collaboration policy gate', () => {
     function wakeHarness(
       wake: () => Promise<'requests' | 'all'>,
       budget?: Parameters<typeof createDeliveryCoordinator>[0]['budget'],
+      clock?: { now: () => number },
     ) {
       const request = vi.fn();
       const gate = createCopilotPolicyGate(client(request));
@@ -452,6 +454,7 @@ describe('Copilot collaboration policy gate', () => {
         session: { send },
         diagnostics: { error },
         ...(budget ? { budget } : {}),
+        ...(clock ? { clock } : {}),
         ...coordinatorTurnCallbacks(gate),
         wakeForConversation: vi.fn(wake),
       });
@@ -524,7 +527,7 @@ describe('Copilot collaboration policy gate', () => {
       );
     });
 
-    it('never treats a notification header as notification while a turn is pending', () => {
+    it('gates a notification prompt even while an authorized turn is pending', async () => {
       const gate = createCopilotPolicyGate(client(vi.fn()));
       gate.activate({
         conversation,
@@ -535,7 +538,40 @@ describe('Copilot collaboration policy gate', () => {
         turnToken: '33'.repeat(16),
       });
       gate.observePrompt(`${notificationHeader}\nbody`);
-      expect(gate.active).toBe(false);
+      expect(gate.active).toBe(true);
+      expect(
+        await gate.hooks.onPreToolUse?.(hookInput('bash', { command: 'ls' }), {
+          sessionId: 'session',
+        }),
+      ).toMatchObject({ permissionDecision: 'deny' });
+      expect(gate.lastDecision).toBe('notification_turn');
+    });
+
+    it('gates a notification delivered through a Claude Code channel', () => {
+      const gate = createCopilotPolicyGate(client(vi.fn()));
+      const framed = frameNotification([event()]);
+      const unwrapped = unwrapChannelPrompt(
+        `<channel source="plugin:konclave:konclave" kind="notification">\n${framed}\n</channel>`,
+      );
+      expect(unwrapped).toBe(framed);
+      gate.observePrompt(unwrapped ?? '');
+      expect(gate.active).toBe(true);
+    });
+
+    it('stops waiting for a notification that never starts', async () => {
+      const state = { now: 1_000 };
+      const { send, delivery } = wakeHarness(async () => 'all', undefined, {
+        now: () => state.now,
+      });
+      delivery.enqueue([event()]);
+      await delivery.markIdle();
+      expect(send).toHaveBeenCalledOnce();
+      delivery.enqueue([{ ...event(), notificationId: Buffer.alloc(16, 9) }]);
+      await delivery.flush();
+      expect(send).toHaveBeenCalledOnce();
+      state.now += 5 * 60_000;
+      await delivery.flush();
+      expect(send).toHaveBeenCalledTimes(2);
     });
   });
 

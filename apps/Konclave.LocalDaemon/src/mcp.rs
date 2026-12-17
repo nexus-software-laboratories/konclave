@@ -678,6 +678,7 @@ struct SetConversationWakeRequest {
 struct ConversationWakeResult {
     conversation_id: String,
     wake: &'static str,
+    delivery_enabled: bool,
 }
 
 fn conversation_wake_name(wake: ConversationWake) -> &'static str {
@@ -1120,14 +1121,19 @@ impl StdioServer {
         self.authorize("get_conversation_wake")?;
         let conversation_id = parse_conversation_id(&request.conversation_id)?;
         let conversations = self.conversations.clone();
-        let wake =
-            tokio::task::spawn_blocking(move || conversations.conversation_wake(conversation_id))
-                .await
-                .map_err(|_| "task_failed".to_string())?
-                .map_err(tool_error)?;
+        let (wake, delivery_enabled) = tokio::task::spawn_blocking(move || {
+            Ok::<_, ConversationCoordinatorError>((
+                conversations.conversation_wake(conversation_id)?,
+                conversations.adapter_delivery_enabled(conversation_id)?,
+            ))
+        })
+        .await
+        .map_err(|_| "task_failed".to_string())?
+        .map_err(tool_error)?;
         Ok(Json(ConversationWakeResult {
             conversation_id: encode_hex(conversation_id.as_bytes()),
             wake: conversation_wake_name(wake),
+            delivery_enabled,
         }))
     }
 
@@ -1139,8 +1145,9 @@ impl StdioServer {
         let conversation_id = parse_conversation_id(&request.conversation_id)?;
         let wake = parse_conversation_wake(&request.wake)?;
         let conversations = self.conversations.clone();
-        tokio::task::spawn_blocking(move || {
-            conversations.set_conversation_wake(conversation_id, wake)
+        let delivery_enabled = tokio::task::spawn_blocking(move || {
+            conversations.set_conversation_wake(conversation_id, wake)?;
+            conversations.adapter_delivery_enabled(conversation_id)
         })
         .await
         .map_err(|_| "task_failed".to_string())?
@@ -1148,6 +1155,7 @@ impl StdioServer {
         Ok(Json(ConversationWakeResult {
             conversation_id: encode_hex(conversation_id.as_bytes()),
             wake: conversation_wake_name(wake),
+            delivery_enabled,
         }))
     }
 

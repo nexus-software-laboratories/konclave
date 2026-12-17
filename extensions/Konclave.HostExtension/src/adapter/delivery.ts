@@ -308,6 +308,19 @@ export function createDeliveryCoordinator(
     await finishInFlight(true);
   };
 
+  let notificationStartDeadline: number | null = null;
+
+  const expireUnstartedNotification = (): void => {
+    if (notificationStartDeadline === null || clock.now() < notificationStartDeadline) {
+      return;
+    }
+    notificationStartDeadline = null;
+    idle = true;
+    options.diagnostics.error(
+      'Konclave stopped waiting for a wake notification that did not start in time.',
+    );
+  };
+
   const wakeForMessages = async (events: readonly DeliveredEvent[]): Promise<boolean> => {
     if (!options.wakeForConversation) {
       return false;
@@ -327,9 +340,6 @@ export function createDeliveryCoordinator(
           total + (event.payload.kind === 'application-text' ? event.payload.text.length : 0),
         0,
       );
-      if (characters > budget.maxCharactersPerTurn || !budgetAllows(now, conversation)) {
-        continue;
-      }
       let wake: 'requests' | 'all';
       try {
         wake = await options.wakeForConversation(conversation);
@@ -342,6 +352,12 @@ export function createDeliveryCoordinator(
       if (wake !== 'all') {
         continue;
       }
+      if (characters > budget.maxCharactersPerTurn || !budgetAllows(now, conversation)) {
+        options.diagnostics.error(
+          'Konclave kept a message as history without a wake notification because the wake budget was exhausted.',
+        );
+        continue;
+      }
       turns.push({ at: now, conversation });
       try {
         await options.session.send({ prompt: frameNotification(messages), mode: 'enqueue' });
@@ -352,12 +368,14 @@ export function createDeliveryCoordinator(
         return false;
       }
       idle = false;
+      notificationStartDeadline = now + promptStartTimeoutMilliseconds;
       return true;
     }
     return false;
   };
 
   const deliver = async (): Promise<void> => {
+    expireUnstartedNotification();
     if (outstanding) {
       await expireUnstartedTurn();
       if (outstanding) {
@@ -498,11 +516,13 @@ export function createDeliveryCoordinator(
     },
     async markIdle() {
       idle = true;
+      notificationStartDeadline = null;
       await finishInFlight(false);
       await deliver();
     },
     markActive() {
       idle = false;
+      notificationStartDeadline = null;
     },
     async flush() {
       await deliver();

@@ -273,10 +273,11 @@ export async function readConversationWake(
   conversation: string,
 ): Promise<'requests' | 'all'> {
   const result = await client.request(wakeOperations.get, { conversation_id: conversation });
-  const wake =
-    typeof result === 'object' && result !== null && 'wake' in result ? result.wake : undefined;
-  if (wake !== 'requests' && wake !== 'all') {
+  const record = typeof result === 'object' && result !== null ? result : {};
+  const wake = 'wake' in record ? record.wake : undefined;
+  const deliveryEnabled = 'delivery_enabled' in record ? record.delivery_enabled : undefined;
+  if ((wake !== 'requests' && wake !== 'all') || typeof deliveryEnabled !== 'boolean') {
     throw new Error('the local service wake mode is malformed');
   }
-  return wake;
+  return deliveryEnabled ? wake : 'requests';
 }

@@ -30,7 +30,10 @@ import {
   isKnownOperation,
   type ServiceStatusResult,
 } from '../src/service/operations.js';
-import { createLocalServiceDeliveryChannel } from '../src/service/delivery.js';
+import {
+  createLocalServiceDeliveryChannel,
+  readConversationWake,
+} from '../src/service/delivery.js';
 import { createExtensionJoinConfig, deriveProfileId } from '../src/runtime.js';
 import { LocalServiceError, type LocalServiceClient } from '../src/service/client.js';
 import { attachLocalFailure } from '../src/service/failure-diagnostics.js';
@@ -901,16 +904,33 @@ describe('deterministic commands', () => {
     ).toHaveLength(2);
   });
 
+  it('reads the wake mode for delivery and treats muted conversations as requests', async () => {
+    const reply = vi.fn();
+    const wakeClient = stubClient(reply);
+    reply.mockResolvedValueOnce({ wake: 'all', delivery_enabled: true });
+    await expect(readConversationWake(wakeClient, '01'.repeat(32))).resolves.toBe('all');
+    reply.mockResolvedValueOnce({ wake: 'all', delivery_enabled: false });
+    await expect(readConversationWake(wakeClient, '01'.repeat(32))).resolves.toBe('requests');
+    reply.mockResolvedValueOnce({ wake: 'loud', delivery_enabled: true });
+    await expect(readConversationWake(wakeClient, '01'.repeat(32))).rejects.toThrow('malformed');
+    reply.mockResolvedValueOnce({ wake: 'all' });
+    await expect(readConversationWake(wakeClient, '01'.repeat(32))).rejects.toThrow('malformed');
+    expect(reply).toHaveBeenCalledWith('get_conversation_wake', {
+      conversation_id: '01'.repeat(32),
+    });
+  });
+
   it('shows and sets a conversation wake mode through deterministic commands', async () => {
     const conversationId = '01'.repeat(32);
     const request = vi.fn(async (operation: string, payload: unknown) => {
       switch (operation) {
         case 'get_conversation_wake':
-          return { conversation_id: conversationId, wake: 'requests' };
+          return { conversation_id: conversationId, wake: 'requests', delivery_enabled: true };
         case 'set_conversation_wake':
           return {
             conversation_id: conversationId,
             wake: isRecordPayload(payload) ? payload.wake : undefined,
+            delivery_enabled: true,
           };
         default:
           throw new Error('unexpected operation');
