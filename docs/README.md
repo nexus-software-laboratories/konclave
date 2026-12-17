@@ -68,6 +68,7 @@ This is the repository's Markdown reference, not a separately deployed website.
 - [ADR 0032: Private request-service channels](adr/adr-0032-request-service-channels.md)
 - [ADR 0033: Request delivery semantics](adr/adr-0033-request-delivery-semantics.md)
 - [ADR 0034: Windows profile key custody](adr/adr-0034-windows-profile-key-custody.md)
+- [ADR 0035: Claude Code collaboration delivery](adr/adr-0035-claude-code-collaboration-delivery.md)
 
 ## Protocol
 

@@ -2266,7 +2266,7 @@ fn authorize_collaboration_turn_with_lease(
     let notification_id = crate::mcp::decode_hex::<16>(&request.notification_id)
         .map(NotificationId::from_bytes)
         .map_err(|_| "invalid_request".to_string())?;
-    if grant.harness() != HarnessKind::Copilot || delivery.is_none() {
+    if !has_paved_collaboration_adapter(grant.harness()) || delivery.is_none() {
         return encode_collaboration_turn_authorization(
             "denied",
             Some("copilot_delivery_not_proven"),
@@ -2463,7 +2463,7 @@ fn complete_collaboration_turn(
 ) -> Result<Vec<u8>, String> {
     let request: CompleteCollaborationTurnRequest =
         serde_json::from_slice(payload).map_err(|_| "invalid_request".to_string())?;
-    if grant.harness() != HarnessKind::Copilot {
+    if !has_paved_collaboration_adapter(grant.harness()) {
         return Err("local_service_not_authorized".to_string());
     }
     let conversation_id = parse_collaboration_conversation_id(&request.conversation_id)?;
@@ -2521,7 +2521,7 @@ fn evaluate_collaboration_action_request(
     let delivery_owner = store
         .adapter_consumer_lease()
         .map_err(|_| "internal".to_string())?;
-    if let Some(reason) = copilot_delivery_denial(
+    if let Some(reason) = paved_delivery_denial(
         grant.harness(),
         consumer,
         delivery_owner,
@@ -2675,13 +2675,23 @@ fn parse_collaboration_message_id(value: &str) -> Result<KonclaveDomainCore::Mes
         .map_err(|_| "invalid_request".to_string())
 }
 
-fn copilot_delivery_denial(
+/// Harnesses whose paved adapter enforces the collaboration-turn policy gate.
+///
+/// Harness metadata is not attestation. This selects which grants may drive
+/// collaboration turns because their adapter implements the pre-tool gate,
+/// one-use reply authorization, and delivery-lease ownership the turn relies on.
+fn has_paved_collaboration_adapter(harness: HarnessKind) -> bool {
+    matches!(harness, HarnessKind::Copilot | HarnessKind::ClaudeCode)
+}
+
+// The reason strings predate other paved harnesses and remain stable wire values.
+fn paved_delivery_denial(
     harness: HarnessKind,
     consumer: AdapterConsumerId,
     owner: Option<(AdapterConsumerId, u64)>,
     now: u64,
 ) -> Option<&'static str> {
-    if harness != HarnessKind::Copilot {
+    if !has_paved_collaboration_adapter(harness) {
         return Some("copilot_harness_required");
     }
     match owner {
@@ -4444,39 +4454,45 @@ mod collaboration_policy_tests {
 
     #[test]
     fn response_continuation_native_admission_requires_current_work_and_never_reply_authority() {
-        for effect in [
-            None,
-            Some(CollaborationPolicyEffect::Allow),
-            Some(CollaborationPolicyEffect::Deny),
-            Some(CollaborationPolicyEffect::RequireLocalApproval),
+        for harness in [
+            HarnessKind::Generic,
+            HarnessKind::Copilot,
+            HarnessKind::ClaudeCode,
         ] {
-            let (fixture, input, response) = crate::persistence::response_continuation_fixture_at(
-                "native-continuation",
-                SystemUnixClock.now_unix_milliseconds(),
-            );
-            let store = &fixture.store;
-            let digest = store
-                .store_collaboration_policy_bundle(&bundle_with_work_permission(
-                    CollaborationPolicyLimits::new(Some(3_600_000), None, None, Some(1)).unwrap(),
-                    effect,
-                ))
+            for effect in [
+                None,
+                Some(CollaborationPolicyEffect::Allow),
+                Some(CollaborationPolicyEffect::Deny),
+                Some(CollaborationPolicyEffect::RequireLocalApproval),
+            ] {
+                let (fixture, input, response) =
+                    crate::persistence::response_continuation_fixture_at(
+                        "native-continuation",
+                        SystemUnixClock.now_unix_milliseconds(),
+                    );
+                let store = &fixture.store;
+                let digest = store
+                    .store_collaboration_policy_bundle(&bundle_with_work_permission(
+                        CollaborationPolicyLimits::new(Some(3_600_000), None, None, Some(1))
+                            .unwrap(),
+                        effect,
+                    ))
+                    .unwrap();
+                store
+                    .activate_collaboration_policy(
+                        input.conversation_id,
+                        digest,
+                        SystemUnixClock.now_unix_milliseconds(),
+                    )
+                    .unwrap();
+                let payload = serde_json::to_vec(&json!({
+                    "conversationId": crate::mcp::encode_hex(input.conversation_id.as_bytes()),
+                    "requestMessageId": crate::mcp::encode_hex(input.request_message_id.as_bytes()),
+                    "continuationMessageId": crate::mcp::encode_hex(response.as_bytes()),
+                    "notificationId": crate::mcp::encode_hex(input.notification_id.as_bytes()),
+                    "leaseGeneration": input.lease_generation,
+                }))
                 .unwrap();
-            store
-                .activate_collaboration_policy(
-                    input.conversation_id,
-                    digest,
-                    SystemUnixClock.now_unix_milliseconds(),
-                )
-                .unwrap();
-            let payload = serde_json::to_vec(&json!({
-                "conversationId": crate::mcp::encode_hex(input.conversation_id.as_bytes()),
-                "requestMessageId": crate::mcp::encode_hex(input.request_message_id.as_bytes()),
-                "continuationMessageId": crate::mcp::encode_hex(response.as_bytes()),
-                "notificationId": crate::mcp::encode_hex(input.notification_id.as_bytes()),
-                "leaseGeneration": input.lease_generation,
-            }))
-            .unwrap();
-            for harness in [HarnessKind::Generic, HarnessKind::Copilot] {
                 let authorization: serde_json::Value = serde_json::from_slice(
                     &authorize_collaboration_turn_with_lease(
                         store,
@@ -4489,7 +4505,7 @@ mod collaboration_policy_tests {
                     .unwrap(),
                 )
                 .unwrap();
-                let expected = harness == HarnessKind::Copilot
+                let expected = matches!(harness, HarnessKind::Copilot | HarnessKind::ClaudeCode)
                     && effect == Some(CollaborationPolicyEffect::Allow);
                 assert_eq!(authorization["outcome"] == "authorized", expected);
                 if !expected {
@@ -4552,6 +4568,19 @@ mod collaboration_policy_tests {
     }
 
     #[test]
+    fn collaboration_turns_require_a_paved_collaboration_adapter() {
+        for (harness, expected) in [
+            (HarnessKind::Copilot, true),
+            (HarnessKind::ClaudeCode, true),
+            (HarnessKind::Codex, false),
+            (HarnessKind::Generic, false),
+            (HarnessKind::A2AGateway, false),
+        ] {
+            assert_eq!(super::has_paved_collaboration_adapter(harness), expected);
+        }
+    }
+
+    #[test]
     fn delivery_lease_denials_distinguish_harness_missing_replaced_and_expired() {
         let current = consumer();
         let other = AdapterConsumerId::from_bytes([8; AdapterConsumerId::LENGTH]);
@@ -4566,6 +4595,17 @@ mod collaboration_policy_tests {
                 Some((current, 101)),
                 Some("copilot_harness_required"),
             ),
+            (
+                HarnessKind::Codex,
+                Some((current, 101)),
+                Some("copilot_harness_required"),
+            ),
+            (
+                HarnessKind::ClaudeCode,
+                Some((other, 101)),
+                Some("delivery_consumer_replaced"),
+            ),
+            (HarnessKind::ClaudeCode, Some((current, 101)), None),
             (
                 HarnessKind::Copilot,
                 None,
@@ -4589,7 +4629,7 @@ mod collaboration_policy_tests {
             (HarnessKind::Copilot, Some((current, 101)), None),
         ] {
             assert_eq!(
-                super::copilot_delivery_denial(harness, current, owner, 100),
+                super::paved_delivery_denial(harness, current, owner, 100),
                 expected
             );
         }

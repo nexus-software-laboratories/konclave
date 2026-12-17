@@ -34,6 +34,7 @@ must understand without reconstructing issue, pull-request, or conversation hist
 ## Proposed records
 
 - [ADR 0031: Share durable native conversation processing through injected journal ports](../adr/adr-0031-embeddable-durable-native-client.md)
+- [ADR 0035: Deliver collaboration turns to Claude Code through a plugin channel](../adr/adr-0035-claude-code-collaboration-delivery.md)
 
 ## Superseded records
 
