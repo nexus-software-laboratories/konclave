@@ -48,6 +48,30 @@ describe('Claude Code /konclave command runner', () => {
     expect(output.reason).toContain('Konclave commands');
   });
 
+  it('shows tracked background output once and keeps only recent finished entries', async () => {
+    const runner = createClaudeCommandRunner({ client: serviceClient(vi.fn()) });
+    let release: () => void = () => undefined;
+    runner.track(
+      ['still running'],
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    for (let index = 0; index < 40; index += 1) {
+      runner.track([`notice ${index}`], Promise.resolve());
+    }
+    await Promise.resolve();
+    runner.track(['newest'], Promise.resolve());
+    const first = String((await runner.expansion(expansion('help'))).reason);
+    expect(first).toContain('still running');
+    expect(first).toContain('newest');
+    expect(first).not.toContain('notice 0\n');
+    expect(first).toContain('notice 39');
+    release();
+    const second = String((await runner.expansion(expansion('help'))).reason);
+    expect(second).not.toContain('Output from an earlier /konclave command');
+  });
+
   it('runs service commands through the session client', async () => {
     const request = vi.fn().mockResolvedValue({ device_id: 'ab'.repeat(32) });
     const runner = createClaudeCommandRunner({ client: serviceClient(request) });

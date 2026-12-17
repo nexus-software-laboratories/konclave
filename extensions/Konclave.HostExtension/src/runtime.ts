@@ -8,11 +8,12 @@ import type { DeliveryPrompt, DeliverySession } from './adapter/delivery.js';
 import { createDeliveryCoordinator, startDeliveryRuntime } from './adapter/runtime.js';
 import { formatLocalServiceFailure, type LocalServiceClient } from './service/client.js';
 import { createLocalServiceDeliveryChannel, readConversationWake } from './service/delivery.js';
+import { sessionDiscoveryIdentity, type DiscoveryIdentity } from './service/discovery.js';
 import {
-  registerSession,
-  sessionDiscoveryIdentity,
-  type DiscoveryIdentity,
-} from './service/discovery.js';
+  describeOffer,
+  runDiscoveryCommand,
+  startDiscoveryRuntime,
+} from './service/discovery-runtime.js';
 import { connectInstalledService } from './service/installed.js';
 import {
   coordinatorTurnCallbacks,
@@ -360,7 +361,38 @@ export async function bootExtension(
       coordinator,
       diagnostics: options.diagnostics,
     });
-    controller.attachDelivery(coordinator, () => {
+    const discoveryRuntime = startDiscoveryRuntime({
+      client: connectedClient,
+      identity: discovery,
+      accept: (offer) =>
+        runDiscoveryCommand(
+          {
+            client: connectedClient,
+            output: commandOutput,
+            discovery,
+            keepActiveConversation: true,
+          },
+          `offers accept ${offer.offerId}`,
+        ),
+      announce(offer) {
+        void Promise.resolve(commandOutput.write(describeOffer(offer))).catch((error: unknown) => {
+          options.diagnostics.error(`Konclave could not show a local offer: ${formatError(error)}`);
+        });
+      },
+      reportError: (message) => options.diagnostics.error(message),
+    });
+    const activity: DeliveryBinding = {
+      markActive() {
+        discoveryRuntime.markActive();
+        coordinator.markActive();
+      },
+      markIdle() {
+        discoveryRuntime.markIdle();
+        return coordinator.markIdle();
+      },
+    };
+    controller.attachDelivery(activity, () => {
+      discoveryRuntime.stop();
       deliveryRuntime.stop();
       void connectedClient.retire().catch((error: unknown) => {
         options.diagnostics.error(`Konclave grant retirement failed: ${formatError(error)}`);
@@ -370,9 +402,7 @@ export async function bootExtension(
     void deliveryRuntime.completed.catch((error: unknown) => {
       options.diagnostics.error(`Konclave delivery stopped: ${formatError(error)}`);
     });
-    void registerSession(connectedClient, discovery).catch((error: unknown) => {
-      options.diagnostics.error(`Konclave discovery registration failed: ${formatError(error)}`);
-    });
+    void discoveryRuntime.tick();
     return controller;
   } catch (error) {
     client?.close();

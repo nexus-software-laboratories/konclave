@@ -8,7 +8,12 @@ import {
 } from '../collaboration-contract.js';
 import { formatLocalServiceFailure, type LocalServiceClient } from '../service/client.js';
 import { createLocalServiceDeliveryChannel, readConversationWake } from '../service/delivery.js';
-import { registerSession, sessionDiscoveryIdentity } from '../service/discovery.js';
+import { sessionDiscoveryIdentity } from '../service/discovery.js';
+import {
+  describeOffer,
+  runDiscoveryCommand,
+  startDiscoveryRuntime,
+} from '../service/discovery-runtime.js';
 import {
   coordinatorTurnCallbacks,
   createCopilotPolicyGate,
@@ -251,11 +256,31 @@ function createConnectedSession(
   const discovery = sessionDiscoveryIdentity(
     options.workingDirectory ?? options.environment.CLAUDE_PROJECT_DIR ?? process.cwd(),
   );
-  void registerSession(client, discovery).catch((error: unknown) => {
-    options.diagnostics.error(
-      `Konclave discovery registration failed: ${formatLocalServiceFailure(error)}`,
-    );
+  const commandRunner = createClaudeCommandRunner({ client, commandDependencies: { discovery } });
+  const discoveryRuntime = startDiscoveryRuntime({
+    client,
+    identity: discovery,
+    accept(offer) {
+      const lines: string[] = [];
+      const finished = runDiscoveryCommand(
+        {
+          client,
+          discovery,
+          output: { write: (line) => void lines.push(line) },
+          terminalInteractive: () => false,
+          keepActiveConversation: true,
+        },
+        `offers accept ${offer.offerId}`,
+      );
+      commandRunner.track(lines, finished);
+      return finished;
+    },
+    announce(offer) {
+      commandRunner.track([describeOffer(offer)], Promise.resolve());
+    },
+    reportError: (message) => options.diagnostics.error(message),
   });
+  void discoveryRuntime.tick();
 
   // Delivery starts only once a prompt hook has run, proving the hooks that gate
   // delivered turns are live; without them no event is ever pushed.
@@ -323,6 +348,7 @@ function createConnectedSession(
           gate.observePrompt(unwrapChannelPrompt(args.prompt) ?? args.prompt);
         }
         armDelivery()?.markActive();
+        discoveryRuntime.markActive();
         return hookResult({});
       },
     },
@@ -375,10 +401,11 @@ function createConnectedSession(
       invoke() {
         stagedReplyReference = null;
         delivery?.markIdle();
+        discoveryRuntime.markIdle();
         return hookResult({});
       },
     },
-    commandHookTool(createClaudeCommandRunner({ client, commandDependencies: { discovery } })),
+    commandHookTool(commandRunner),
   ];
 
   const session: DeliverySession = {
@@ -399,6 +426,7 @@ function createConnectedSession(
     stop() {
       disabled = true;
       delivery?.stop();
+      discoveryRuntime.stop();
     },
   };
 }

@@ -104,6 +104,13 @@ export interface CommandDependencies {
   readonly terminalInteractive?: () => boolean;
   /** This session's discovery identity; absent where the session cannot be discovered. */
   readonly discovery?: DiscoveryIdentity;
+  /**
+   * Leaves an already active conversation selected when a local connection completes,
+   * for accepts the operator did not type.
+   */
+  readonly keepActiveConversation?: boolean;
+  /** Learns that a command failed after its failure line was written. */
+  readonly onFailure?: (error: unknown) => void;
 }
 
 export interface PolicySourceReadOptions {
@@ -2776,7 +2783,12 @@ export function createKonclaveCommands(dependencies: CommandDependencies): Regis
     if (!peerDeviceId) {
       throw new Error('completed pairing is missing its peer device');
     }
-    await selectActiveConversation(client, status.conversationId);
+    const active = dependencies.keepActiveConversation
+      ? conversations(await client.request('list_conversations', {})).activeConversationId
+      : undefined;
+    if (active === undefined || active === status.conversationId) {
+      await selectActiveConversation(client, status.conversationId);
+    }
     try {
       await recordSessionAlias(client, presentation, peerDeviceId, peerLabel);
     } catch (error) {
@@ -2785,7 +2797,13 @@ export function createKonclaveCommands(dependencies: CommandDependencies): Regis
       );
     }
     await presentation.write(`connected to ${peerLabel}: ${status.conversationId}`);
-    await presentation.detail('next: /konclave send -- <message>');
+    if (active === undefined || active === status.conversationId) {
+      await presentation.detail('next: /konclave send -- <message>');
+    } else {
+      await presentation.write(
+        `active conversation unchanged; select it with /konclave use ${status.conversationId}`,
+      );
+    }
   };
 
   const connectLocalSession = async (label: string, commandDeadline: number): Promise<void> => {
@@ -4219,6 +4237,7 @@ export function createKonclaveCommands(dependencies: CommandDependencies): Regis
                 ? `konclave: ${error.operation} failed (${error.code})`
                 : `konclave: ${boundedMessage(error instanceof Error ? error.message : 'failed')}`,
           );
+          dependencies.onFailure?.(error);
         }
       },
     },

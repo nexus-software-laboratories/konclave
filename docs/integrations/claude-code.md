@@ -161,6 +161,16 @@ name ([ADR 0036](../adr/adr-0036-same-installation-session-discovery.md)):
 - `/konclave discover as <label>` renames this session in the roster;
   `/konclave discover off` removes it.
 
+While it runs, each session checks for offers every few seconds. An offer that
+`local-auto-accept` covers is accepted automatically under this session's own grant;
+any other offer is announced once and waits for `/konclave offers accept`. Claude
+Code shows both outcomes with the next `/konclave` command, Copilot in the session
+timeline. An automatic accept never replaces an active conversation; it names the new
+conversation for `/konclave use`. A failed automatic accept is announced like any
+other offer. Each session reports itself busy from a prompt until its turn ends, and
+idle otherwise. Accepting grants conversation membership only, never permission to
+work.
+
 On completion each side records the peer's label as a trusted-device alias, unless
 the peer already has one or the alias names another device. These are operator
 commands only; no agent tool can connect or accept.
