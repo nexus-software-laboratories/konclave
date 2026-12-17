@@ -113,8 +113,10 @@ no paved collaboration adapter; Copilot and Claude Code have one, per
 [ADR 0035](../adr/adr-0035-claude-code-collaboration-delivery.md)),
 `delivery_consumer_missing`, `delivery_consumer_replaced` and
 `delivery_lease_expired`. Storage and integrity failures remain errors rather than
-being reported as a missing consumer. These bounded reasons reveal no identifiers
-or peer content and do not change the required authorization evidence.
+being reported as a missing consumer. Turn authorization without an attached
+delivery lease reports `copilot_delivery_not_proven` for every paved harness. These
+bounded reasons reveal no identifiers or peer content and do not change the required
+authorization evidence.
 
 Failure before durable completion releases or
 expires the event, so the stable notification remains reclaimable. A crash before
