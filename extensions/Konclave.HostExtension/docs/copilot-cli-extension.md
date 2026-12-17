@@ -111,6 +111,10 @@ Konclave commands (deterministic; no model inference):
   /konclave connect <token>                           Join and complete an AccountTrusted connection.
   /konclave connect <konclave://pair/token>           Join from a pairing deep link.
   /konclave connect resume <pairing>                  Resume one interrupted AccountTrusted connection.
+  /konclave connect <session-label>                   Connect to a local session listed by /konclave sessions.
+  /konclave sessions                                  List discoverable sessions of this installation.
+  /konclave offers [accept|decline <offer>]           Show or answer connection offers from local sessions.
+  /konclave discover [off|as <label>]                 Show, rename, or opt this session out of discovery.
   /konclave clipboard clear                           Clear a token copied by this session.
   /konclave pair [member|administrator]               Create a full recovery capability.
   /konclave join <capability>                         Redeem a full recovery capability.

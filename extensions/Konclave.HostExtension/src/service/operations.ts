@@ -97,6 +97,21 @@ export const wakeOperations = {
   set: 'set_conversation_wake',
 } as const;
 
+/**
+ * Same-installation session discovery. Every operation runs under this session's own
+ * grant; none is an agent tool, so peer content cannot connect or accept on its own.
+ */
+export const discoveryOperations = {
+  register: 'discovery.register',
+  unregister: 'discovery.unregister',
+  state: 'discovery.state',
+  list: 'discovery.list',
+  connect: 'discovery.connect',
+  offers: 'discovery.offers',
+  accept: 'discovery.accept',
+  decline: 'discovery.decline',
+} as const;
+
 export const allOperations: readonly string[] = [
   ...toolOperations,
   ...Object.values(deliveryOperations),
@@ -105,6 +120,7 @@ export const allOperations: readonly string[] = [
   ...Object.values(verificationOperations),
   ...Object.values(trustedDeviceOperations),
   ...Object.values(wakeOperations),
+  ...Object.values(discoveryOperations),
 ];
 
 export function isKnownOperation(name: string): boolean {

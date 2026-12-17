@@ -144,6 +144,27 @@ Like any process of the same operating-system account, a command the model runs
 through the Bash tool can reach the shared service under `AccountTrusted`; Bash is
 governed by Claude Code's own permissions, not by Konclave.
 
+## Connect to another session on this computer
+
+When local discovery is enabled for an `AccountTrusted` installation, each Claude Code
+and Copilot session registers with the shared service under its project directory's
+name ([ADR 0036](../adr/adr-0036-same-installation-session-discovery.md)):
+
+- `/konclave sessions` lists the other discoverable sessions with their harness and
+  busy or idle state. Working directories and identifiers are never listed.
+- `/konclave connect <session-label>` offers a connection to one listed session. If
+  the two sessions already share a conversation, it selects that conversation instead
+  of pairing again.
+- `/konclave offers` shows offers addressed to this session;
+  `/konclave offers accept <offer>` or `decline <offer>` answers one. Accepting
+  completes the pairing under this session's own grant.
+- `/konclave discover as <label>` renames this session in the roster;
+  `/konclave discover off` removes it.
+
+On completion each side records the peer's label as a trusted-device alias, unless
+the peer already has one or the alias names another device. These are operator
+commands only; no agent tool can connect or accept.
+
 ## Degraded mode
 
 When the session identifier is missing or the service cannot be reached, the server

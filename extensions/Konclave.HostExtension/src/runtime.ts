@@ -8,6 +8,11 @@ import type { DeliveryPrompt, DeliverySession } from './adapter/delivery.js';
 import { createDeliveryCoordinator, startDeliveryRuntime } from './adapter/runtime.js';
 import { formatLocalServiceFailure, type LocalServiceClient } from './service/client.js';
 import { createLocalServiceDeliveryChannel, readConversationWake } from './service/delivery.js';
+import {
+  registerSession,
+  sessionDiscoveryIdentity,
+  type DiscoveryIdentity,
+} from './service/discovery.js';
 import { connectInstalledService } from './service/installed.js';
 import {
   coordinatorTurnCallbacks,
@@ -189,6 +194,8 @@ export interface BootExtensionOptions {
   ) => Promise<LocalServiceClient>;
   /** Where deterministic command output is rendered. */
   commandOutput?: CommandOutput;
+  /** The session's working directory; names it in the local discovery roster. */
+  workingDirectory?: string;
 }
 
 /**
@@ -315,12 +322,14 @@ export async function bootExtension(
     startupStage = 'session';
     const connectedClient = client;
     const policyGate = createCopilotPolicyGate(connectedClient);
+    const discovery = sessionDiscoveryIdentity(options.workingDirectory ?? process.cwd());
     const session = await options.joinSession(
       createExtensionJoinConfig(
         connectedClient,
         commandOutput,
         policyGate.hooks,
         policyGate.prepareToolArguments,
+        discovery,
       ),
     );
     joinedSession = session;
@@ -360,6 +369,9 @@ export async function bootExtension(
     });
     void deliveryRuntime.completed.catch((error: unknown) => {
       options.diagnostics.error(`Konclave delivery stopped: ${formatError(error)}`);
+    });
+    void registerSession(connectedClient, discovery).catch((error: unknown) => {
+      options.diagnostics.error(`Konclave discovery registration failed: ${formatError(error)}`);
     });
     return controller;
   } catch (error) {
@@ -405,10 +417,15 @@ export function createExtensionJoinConfig(
   output: CommandOutput,
   hooks: SessionHooks = {},
   prepareToolArguments?: (toolName: string, toolArgs: unknown) => unknown,
+  discovery?: DiscoveryIdentity,
 ): JoinSessionConfig {
   return {
     tools: createKonclaveTools({ client, prepareArguments: prepareToolArguments }),
-    commands: createKonclaveCommands({ client, output }),
+    commands: createKonclaveCommands({
+      client,
+      output,
+      ...(discovery === undefined ? {} : { discovery }),
+    }),
     hooks,
     mcpServers: {},
   };
