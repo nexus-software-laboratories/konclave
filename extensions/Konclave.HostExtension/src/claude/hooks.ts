@@ -43,6 +43,13 @@ export function unwrapChannelPrompt(prompt: string): string | null {
   return prompt.slice(contentStart, contentEnd);
 }
 
+const konclaveCommandPrompt = /^\/konclave(?::konclave)?(?:\s|$)/u;
+
+/** Returns whether a submitted prompt is a `/konclave` operator command. */
+export function isKonclaveCommandPrompt(prompt: string): boolean {
+  return konclaveCommandPrompt.test(prompt.trimStart());
+}
+
 /** Maps a Claude Code tool name to the name the collaboration gate classifies. */
 export function konclaveToolName(claudeToolName: string): string {
   return claudeToolName.startsWith(claudeToolPrefix)

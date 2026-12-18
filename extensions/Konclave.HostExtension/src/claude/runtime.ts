@@ -24,6 +24,7 @@ import { createKonclaveToolInvokers } from '../service/tools.js';
 import {
   claudeServerName,
   hookToolNames,
+  isKonclaveCommandPrompt,
   parsePreToolUseArguments,
   preToolUseOutput,
   unwrapChannelPrompt,
@@ -221,7 +222,10 @@ const degradedHookTools: McpTool[] = [
  * Claude Code's tool-use metadata and is refused, so operator commands stay out of the
  * agent tool surface even when plugin hooks are disabled.
  */
-function commandHookTool(runner: ClaudeCommandRunner): McpTool {
+function commandHookTool(
+  runner: ClaudeCommandRunner,
+  onExpansion?: (blocked: boolean) => void,
+): McpTool {
   return {
     name: hookToolNames.command,
     description: hookToolDescription,
@@ -230,7 +234,9 @@ function commandHookTool(runner: ClaudeCommandRunner): McpTool {
       if (modelToolUseMetaKey in meta) {
         return { kind: 'failure', message: 'Konclave hook endpoints are called only by hooks.' };
       }
-      return { kind: 'success', value: await runner.expansion(args) };
+      const value = await runner.expansion(args);
+      onExpansion?.(value.decision === 'block');
+      return { kind: 'success', value };
     },
   };
 }
@@ -309,6 +315,26 @@ function createConnectedSession(
     return delivery;
   };
 
+  // Claude Code calls the prompt hook and then the expansion hook for a typed
+  // /konclave command. A blocked expansion runs no model turn, so no Stop hook will
+  // mark the session idle: outside a running turn the session is waiting at the
+  // prompt, and inside one the turn's own Stop settles it. An unblocked expansion
+  // runs a real turn.
+  let modelTurnRunning = false;
+  let awaitingCommandExpansion = false;
+  const beginModelTurn = (): void => {
+    modelTurnRunning = true;
+    armDelivery()?.markActive();
+    discoveryRuntime.markActive();
+  };
+  const settleAfterCommand = (): void => {
+    if (modelTurnRunning) {
+      return;
+    }
+    armDelivery()?.markIdle();
+    discoveryRuntime.markIdle();
+  };
+
   const prepareArguments = (operation: string, args: unknown): unknown => {
     if (isRecord(args) && collaborationAuthorizationArgument in args) {
       throw new Error(`${collaborationAuthorizationArgument} is not an agent-supplied argument.`);
@@ -347,8 +373,13 @@ function createConnectedSession(
         if (typeof args.prompt === 'string') {
           gate.observePrompt(unwrapChannelPrompt(args.prompt) ?? args.prompt);
         }
-        armDelivery()?.markActive();
-        discoveryRuntime.markActive();
+        if (typeof args.prompt === 'string' && isKonclaveCommandPrompt(args.prompt)) {
+          awaitingCommandExpansion = true;
+          armDelivery();
+          return hookResult({});
+        }
+        awaitingCommandExpansion = false;
+        beginModelTurn();
         return hookResult({});
       },
     },
@@ -400,12 +431,23 @@ function createConnectedSession(
       inputSchema: hookSchema,
       invoke() {
         stagedReplyReference = null;
+        modelTurnRunning = false;
         delivery?.markIdle();
         discoveryRuntime.markIdle();
         return hookResult({});
       },
     },
-    commandHookTool(commandRunner),
+    commandHookTool(commandRunner, (blocked) => {
+      if (!awaitingCommandExpansion) {
+        return;
+      }
+      awaitingCommandExpansion = false;
+      if (blocked) {
+        settleAfterCommand();
+      } else {
+        beginModelTurn();
+      }
+    }),
   ];
 
   const session: DeliverySession = {

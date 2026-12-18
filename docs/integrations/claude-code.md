@@ -110,6 +110,10 @@ design. The plugin reuses the Copilot delivery coordinator unchanged:
   the session.
 - A `Stop` hook marks the session idle, which completes the active turn and lets
   the next event be delivered.
+- A `/konclave` command blocks its own expansion, so no model turn and no `Stop`
+  follow it. Its prompt is therefore not treated as a turn: outside a running turn
+  the command leaves the session idle, and during one the turn's own `Stop` settles
+  it.
 
 Hooks are `mcp_tool` hooks that call internal `konclave_hook_*` tools on the
 plugin's own server, so they share its grant and turn state without another local
@@ -184,7 +188,7 @@ Code shows both outcomes with the next `/konclave` command, Copilot in the sessi
 timeline. An automatic accept never replaces an active conversation; it names the new
 conversation for `/konclave use`. A failed automatic accept is announced like any
 other offer. Each session reports itself busy from a prompt until its turn ends, and
-idle otherwise. Accepting grants conversation membership only, never permission to
+idle otherwise; a `/konclave` command alone does not make it busy. Accepting grants conversation membership only, never permission to
 work.
 
 On completion each side records the peer's label as a trusted-device alias, unless
