@@ -63,9 +63,9 @@ The session requires an initialized installation (see
 
 ## Enable automatic delivery
 
-Channels are a Claude Code research preview, and the plugin is not on the channel
-allowlist. Automatic delivery therefore needs the development-channel flag naming
-the installed plugin:
+Channels are a Claude Code research preview, and the plugin is not on Anthropic's
+default channel allowlist. Automatic delivery therefore needs the development-channel
+flag naming the installed plugin:
 
 ```shell
 claude --dangerously-load-development-channels plugin:konclave@konclave
@@ -74,13 +74,21 @@ claude --dangerously-load-development-channels plugin:konclave@konclave
 Claude Code shows a development-channel warning that must be confirmed, then lists
 `plugin:konclave@konclave` as a channel for the session. Claude Code ignores the flag
 in non-interactive `-p` and Agent SDK sessions, so automatic delivery needs an
-interactive session. A delivered event appears as a `← konclave:` line followed by a
-model turn. Without the flag the tools and `/konclave` commands still work; the first
+interactive session. A delivered event appears as a `← konclave:` line and starts a
+model turn; an event that arrives while the session is busy waits for it to become
+idle. Without the flag the tools and `/konclave` commands still work; the first
 authorized request whose prompt does not start is released, not acknowledged, and
 automatic delivery stops for that session (see [delivery](#delivery)).
 
+An organization that adds the plugin to its own channel allowlist can use
+`--channels plugin:konclave@konclave` instead. Where an organization has not enabled
+channels, or on cloud-provider deployments without channels, the flag does not apply:
+the tools and commands work, but nothing is delivered automatically. See Claude
+Code's [channels documentation](https://code.claude.com/docs/en/channels).
+
 The identifier for a plugin loaded with `--plugin-dir` rather than installed from a
-marketplace is not documented by Claude Code and has not been verified here.
+marketplace is not documented by Claude Code and has not been verified here; to test
+automatic delivery, install the plugin from a marketplace.
 
 ## Profiles
 
