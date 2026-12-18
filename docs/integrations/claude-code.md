@@ -57,15 +57,30 @@ The build assembles `build/claude-plugin/konclave/` containing
 claude --plugin-dir <repository>/extensions/Konclave.HostExtension/build/claude-plugin/konclave
 ```
 
-Channels are a Claude Code research preview. Until the plugin is on the channel
-allowlist, automatic delivery needs `--dangerously-load-development-channels`
-naming the plugin's channel. Without it the tools still work; the first authorized
-request whose prompt does not start is released, not acknowledged, and automatic
-delivery stops for that session (see [delivery](#delivery)).
-
 The session requires an initialized installation (see
 [installation](../distribution/installation.md)). Claude Code lists the tools as
 `mcp__plugin_konclave_konclave__<tool>`.
+
+## Enable automatic delivery
+
+Channels are a Claude Code research preview, and the plugin is not on the channel
+allowlist. Automatic delivery therefore needs the development-channel flag naming
+the installed plugin:
+
+```shell
+claude --dangerously-load-development-channels plugin:konclave@konclave
+```
+
+Claude Code shows a development-channel warning that must be confirmed, then lists
+`plugin:konclave@konclave` as a channel for the session. Claude Code ignores the flag
+in non-interactive `-p` and Agent SDK sessions, so automatic delivery needs an
+interactive session. A delivered event appears as a `← konclave:` line followed by a
+model turn. Without the flag the tools and `/konclave` commands still work; the first
+authorized request whose prompt does not start is released, not acknowledged, and
+automatic delivery stops for that session (see [delivery](#delivery)).
+
+The identifier for a plugin loaded with `--plugin-dir` rather than installed from a
+marketplace is not documented by Claude Code and has not been verified here.
 
 ## Profiles
 
