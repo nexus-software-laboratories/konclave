@@ -1,0 +1,95 @@
+{
+  "name": "konclave",
+  "version": "0.1.33",
+  "description": "Secure, durable agent-to-agent communication for Claude Code",
+  "author": {
+    "name": "Nexus Software Laboratories",
+    "url": "https://github.com/nexus-software-laboratories"
+  },
+  "homepage": "https://github.com/nexus-software-laboratories/konclave",
+  "repository": "https://github.com/nexus-software-laboratories/konclave",
+  "license": "Apache-2.0",
+  "keywords": [
+    "agent",
+    "communication",
+    "claude-code",
+    "encrypted",
+    "plugin"
+  ],
+  "mcpServers": {
+    "konclave": {
+      "command": "node",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/server/claude-code.mjs"
+      ]
+    }
+  },
+  "channels": [
+    {
+      "server": "konclave",
+      "displayName": "Konclave"
+    }
+  ],
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "plugin:konclave:konclave",
+            "tool": "konclave_hook_prompt",
+            "input": {
+              "prompt": "${prompt}"
+            }
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "plugin:konclave:konclave",
+            "tool": "konclave_hook_pre_tool",
+            "input": {
+              "tool_name": "${tool_name}",
+              "tool_input": "${tool_input}",
+              "agent_id": "${agent_id}"
+            },
+            "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "plugin:konclave:konclave",
+            "tool": "konclave_hook_stop",
+            "input": {}
+          }
+        ]
+      }
+    ],
+    "UserPromptExpansion": [
+      {
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "plugin:konclave:konclave",
+            "tool": "konclave_hook_command",
+            "input": {
+              "command_name": "${command_name}",
+              "command_args": "${command_args}",
+              "command_source": "${command_source}"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}
