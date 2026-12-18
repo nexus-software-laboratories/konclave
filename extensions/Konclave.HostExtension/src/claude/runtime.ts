@@ -24,6 +24,7 @@ import { createKonclaveToolInvokers } from '../service/tools.js';
 import {
   claudeServerName,
   hookToolNames,
+  isKonclaveCommandPrompt,
   parsePreToolUseArguments,
   preToolUseOutput,
   unwrapChannelPrompt,
@@ -221,7 +222,7 @@ const degradedHookTools: McpTool[] = [
  * Claude Code's tool-use metadata and is refused, so operator commands stay out of the
  * agent tool surface even when plugin hooks are disabled.
  */
-function commandHookTool(runner: ClaudeCommandRunner): McpTool {
+function commandHookTool(runner: ClaudeCommandRunner, onHandled?: () => void): McpTool {
   return {
     name: hookToolNames.command,
     description: hookToolDescription,
@@ -230,7 +231,11 @@ function commandHookTool(runner: ClaudeCommandRunner): McpTool {
       if (modelToolUseMetaKey in meta) {
         return { kind: 'failure', message: 'Konclave hook endpoints are called only by hooks.' };
       }
-      return { kind: 'success', value: await runner.expansion(args) };
+      const value = await runner.expansion(args);
+      if (value.decision === 'block') {
+        onHandled?.();
+      }
+      return { kind: 'success', value };
     },
   };
 }
@@ -309,6 +314,18 @@ function createConnectedSession(
     return delivery;
   };
 
+  // A /konclave command blocks its own expansion, so no model turn follows and no Stop
+  // hook will mark the session idle. Outside a running turn the session is waiting at
+  // the prompt; inside one the turn's own Stop settles it.
+  let modelTurnRunning = false;
+  const settleAfterCommand = (): void => {
+    if (modelTurnRunning) {
+      return;
+    }
+    armDelivery()?.markIdle();
+    discoveryRuntime.markIdle();
+  };
+
   const prepareArguments = (operation: string, args: unknown): unknown => {
     if (isRecord(args) && collaborationAuthorizationArgument in args) {
       throw new Error(`${collaborationAuthorizationArgument} is not an agent-supplied argument.`);
@@ -347,6 +364,11 @@ function createConnectedSession(
         if (typeof args.prompt === 'string') {
           gate.observePrompt(unwrapChannelPrompt(args.prompt) ?? args.prompt);
         }
+        if (typeof args.prompt === 'string' && isKonclaveCommandPrompt(args.prompt)) {
+          settleAfterCommand();
+          return hookResult({});
+        }
+        modelTurnRunning = true;
         armDelivery()?.markActive();
         discoveryRuntime.markActive();
         return hookResult({});
@@ -400,12 +422,13 @@ function createConnectedSession(
       inputSchema: hookSchema,
       invoke() {
         stagedReplyReference = null;
+        modelTurnRunning = false;
         delivery?.markIdle();
         discoveryRuntime.markIdle();
         return hookResult({});
       },
     },
-    commandHookTool(commandRunner),
+    commandHookTool(commandRunner, settleAfterCommand),
   ];
 
   const session: DeliverySession = {

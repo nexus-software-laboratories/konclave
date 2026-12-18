@@ -142,6 +142,55 @@ describe('startClaudeCodeServer', () => {
     ]);
   });
 
+  it('keeps a session idle across /konclave commands outside a model turn', async () => {
+    const request = vi.fn(async (operation: string) =>
+      operation === 'discovery.offers' ? { offers: [] } : { ok: true },
+    );
+    const { base, delivery } = options({ connect: async () => fakeClient({ request }) });
+    const running = await startClaudeCodeServer(base);
+    await callTool(running, 4, hookToolNames.prompt, { prompt: '/konclave:konclave wake all' });
+    await callTool(running, 5, hookToolNames.command, {
+      command_name: 'konclave:konclave',
+      command_args: 'help',
+      command_source: 'plugin',
+    });
+    expect(delivery.markActive).not.toHaveBeenCalled();
+    expect(delivery.markIdle).toHaveBeenCalledTimes(2);
+    expect(request).not.toHaveBeenCalledWith('discovery.state', { state: 'busy' });
+    await running.shutdown();
+  });
+
+  it('leaves a running model turn to its own Stop hook', async () => {
+    const { base, delivery } = options();
+    const running = await startClaudeCodeServer(base);
+    await callTool(running, 4, hookToolNames.prompt, { prompt: 'work on it' });
+    await callTool(running, 5, hookToolNames.prompt, { prompt: '/konclave status' });
+    await callTool(running, 6, hookToolNames.command, {
+      command_name: 'konclave:konclave',
+      command_args: 'help',
+      command_source: 'plugin',
+    });
+    expect(delivery.markActive).toHaveBeenCalledOnce();
+    expect(delivery.markIdle).not.toHaveBeenCalled();
+    await callTool(running, 7, hookToolNames.stop, {});
+    expect(delivery.markIdle).toHaveBeenCalledOnce();
+    await running.shutdown();
+  });
+
+  it('treats an expansion it does not handle as no command', async () => {
+    const { base, delivery } = options();
+    const running = await startClaudeCodeServer(base);
+    await callTool(running, 4, hookToolNames.prompt, { prompt: 'first' });
+    await callTool(running, 5, hookToolNames.stop, {});
+    await callTool(running, 6, hookToolNames.command, {
+      command_name: 'other:other',
+      command_args: '',
+      command_source: 'plugin',
+    });
+    expect(delivery.markIdle).toHaveBeenCalledOnce();
+    await running.shutdown();
+  });
+
   it('starts delivery only after a prompt hook proves the hooks are live', async () => {
     const startDelivery = vi.fn();
     const { base } = options({ startDelivery });

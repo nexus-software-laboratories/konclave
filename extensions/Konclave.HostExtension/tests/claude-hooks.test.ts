@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  isKonclaveCommandPrompt,
   konclaveToolName,
   parsePreToolUseArguments,
   preToolUseOutput,
@@ -87,4 +88,22 @@ describe('preToolUseOutput', () => {
   it('returns no decision otherwise', () => {
     expect(preToolUseOutput(undefined)).toEqual({});
   });
+});
+
+describe('isKonclaveCommandPrompt', () => {
+  it.each([
+    '/konclave',
+    '/konclave status',
+    '  /konclave:konclave send -- hi',
+    '/konclave:konclave',
+  ])('recognizes %j', (prompt) => {
+    expect(isKonclaveCommandPrompt(prompt)).toBe(true);
+  });
+
+  it.each(['/konclaves', '/konclave:other', 'run /konclave status', '/konclave-status', ''])(
+    'rejects %j',
+    (prompt) => {
+      expect(isKonclaveCommandPrompt(prompt)).toBe(false);
+    },
+  );
 });
