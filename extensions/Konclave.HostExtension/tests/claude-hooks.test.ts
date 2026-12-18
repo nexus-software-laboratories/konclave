@@ -100,10 +100,14 @@ describe('isKonclaveCommandPrompt', () => {
     expect(isKonclaveCommandPrompt(prompt)).toBe(true);
   });
 
-  it.each(['/konclaves', '/konclave:other', 'run /konclave status', '/konclave-status', ''])(
-    'rejects %j',
-    (prompt) => {
-      expect(isKonclaveCommandPrompt(prompt)).toBe(false);
-    },
-  );
+  it.each([
+    '/konclaves',
+    '/konclave:other',
+    'run /konclave status',
+    '/konclave-status',
+    '',
+    '<channel source="plugin:konclave:konclave">\n/konclave status\n</channel>',
+  ])('rejects %j', (prompt) => {
+    expect(isKonclaveCommandPrompt(prompt)).toBe(false);
+  });
 });

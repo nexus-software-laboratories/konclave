@@ -155,7 +155,7 @@ describe('startClaudeCodeServer', () => {
       command_source: 'plugin',
     });
     expect(delivery.markActive).not.toHaveBeenCalled();
-    expect(delivery.markIdle).toHaveBeenCalledTimes(2);
+    expect(delivery.markIdle).toHaveBeenCalledOnce();
     expect(request).not.toHaveBeenCalledWith('discovery.state', { state: 'busy' });
     await running.shutdown();
   });
@@ -174,6 +174,36 @@ describe('startClaudeCodeServer', () => {
     expect(delivery.markIdle).not.toHaveBeenCalled();
     await callTool(running, 7, hookToolNames.stop, {});
     expect(delivery.markIdle).toHaveBeenCalledOnce();
+    await running.shutdown();
+  });
+
+  it('counts a /konclave prompt as a model turn when its expansion is not blocked', async () => {
+    const { base, delivery } = options();
+    const running = await startClaudeCodeServer(base);
+    await callTool(running, 4, hookToolNames.prompt, { prompt: '/konclave status' });
+    expect(delivery.markActive).not.toHaveBeenCalled();
+    await callTool(running, 5, hookToolNames.command, {
+      command_name: 'konclave:konclave',
+      command_args: 'status',
+      command_source: 'user',
+    });
+    expect(delivery.markActive).toHaveBeenCalledOnce();
+    expect(delivery.markIdle).not.toHaveBeenCalled();
+    await running.shutdown();
+  });
+
+  it('ignores an expansion that follows an ordinary prompt', async () => {
+    const { base, delivery } = options();
+    const running = await startClaudeCodeServer(base);
+    await callTool(running, 4, hookToolNames.prompt, { prompt: '/konclave status' });
+    await callTool(running, 5, hookToolNames.prompt, { prompt: 'work on it' });
+    await callTool(running, 6, hookToolNames.command, {
+      command_name: 'konclave:konclave',
+      command_args: 'help',
+      command_source: 'plugin',
+    });
+    expect(delivery.markActive).toHaveBeenCalledOnce();
+    expect(delivery.markIdle).not.toHaveBeenCalled();
     await running.shutdown();
   });
 
