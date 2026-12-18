@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 var plugin_default = {
   $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   name: "konclave",
-  version: "0.1.33",
+  version: "0.1.34",
   description: "Secure, durable agent-to-agent communication for GitHub Copilot CLI",
   author: {
     name: "Nexus Software Laboratories",
@@ -13098,6 +13098,10 @@ function unwrapChannelPrompt(prompt) {
   }
   return prompt.slice(contentStart, contentEnd);
 }
+var konclaveCommandPrompt = /^\/konclave(?::konclave)?(?:\s|$)/u;
+function isKonclaveCommandPrompt(prompt) {
+  return konclaveCommandPrompt.test(prompt.trimStart());
+}
 function konclaveToolName(claudeToolName) {
   return claudeToolName.startsWith(claudeToolPrefix) ? claudeToolName.slice(claudeToolPrefix.length) : claudeToolName;
 }
@@ -13332,7 +13336,7 @@ var degradedHookTools = [
   })),
   commandHookTool(createClaudeCommandRunner({ client: unavailableServiceClient("unavailable") }))
 ];
-function commandHookTool(runner) {
+function commandHookTool(runner, onExpansion) {
   return {
     name: hookToolNames.command,
     description: hookToolDescription,
@@ -13341,7 +13345,9 @@ function commandHookTool(runner) {
       if (modelToolUseMetaKey in meta) {
         return { kind: "failure", message: "Konclave hook endpoints are called only by hooks." };
       }
-      return { kind: "success", value: await runner.expansion(args) };
+      const value = await runner.expansion(args);
+      onExpansion?.(value.decision === "block");
+      return { kind: "success", value };
     }
   };
 }
@@ -13402,6 +13408,20 @@ function createConnectedSession(client, options) {
     });
     return delivery;
   };
+  let modelTurnRunning = false;
+  let awaitingCommandExpansion = false;
+  const beginModelTurn = () => {
+    modelTurnRunning = true;
+    armDelivery()?.markActive();
+    discoveryRuntime.markActive();
+  };
+  const settleAfterCommand = () => {
+    if (modelTurnRunning) {
+      return;
+    }
+    armDelivery()?.markIdle();
+    discoveryRuntime.markIdle();
+  };
   const prepareArguments = (operation, args) => {
     if (isRecord7(args) && collaborationAuthorizationArgument in args) {
       throw new Error(`${collaborationAuthorizationArgument} is not an agent-supplied argument.`);
@@ -13437,8 +13457,13 @@ function createConnectedSession(client, options) {
         if (typeof args.prompt === "string") {
           gate.observePrompt(unwrapChannelPrompt(args.prompt) ?? args.prompt);
         }
-        armDelivery()?.markActive();
-        discoveryRuntime.markActive();
+        if (typeof args.prompt === "string" && isKonclaveCommandPrompt(args.prompt)) {
+          awaitingCommandExpansion = true;
+          armDelivery();
+          return hookResult({});
+        }
+        awaitingCommandExpansion = false;
+        beginModelTurn();
         return hookResult({});
       }
     },
@@ -13485,12 +13510,23 @@ function createConnectedSession(client, options) {
       inputSchema: hookSchema,
       invoke() {
         stagedReplyReference = null;
+        modelTurnRunning = false;
         delivery?.markIdle();
         discoveryRuntime.markIdle();
         return hookResult({});
       }
     },
-    commandHookTool(commandRunner)
+    commandHookTool(commandRunner, (blocked) => {
+      if (!awaitingCommandExpansion) {
+        return;
+      }
+      awaitingCommandExpansion = false;
+      if (blocked) {
+        settleAfterCommand();
+      } else {
+        beginModelTurn();
+      }
+    })
   ];
   const session = {
     send(message) {
