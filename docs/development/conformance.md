@@ -354,9 +354,9 @@ The test records no plaintext or secrets in relay diagnostics.
 `shared_service_process` exercises the current process model with 20 clients and one
 service PID over the Community Relay HTTP API. It covers pairing, bidirectional
 messages, client disconnect, offline replay, service restart, identity recovery,
-process/descriptor/memory bounds, and relay opacity. The deeper legacy
-`multi_process_relay_e2e` remains supplemental domain regression coverage for removal
-and post-removal denial until those cases move into the shared-process harness.
+process/descriptor/memory bounds, and relay opacity. `shared_delivery` exercises
+authenticated profile isolation, bounded claims, delivery after disconnect and
+process loss, muting, member removal and post-removal denial over that same service.
 
 ## Determinism
 

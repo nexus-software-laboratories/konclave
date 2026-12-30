@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use KonclaveClientLibrary::RelayClient;
 use KonclaveCollaborationPolicies::compile_collaboration_policy_source;
@@ -16,15 +16,11 @@ use KonclaveProtocolContracts::v1::{
     decode_collaboration_policy_bundle, decode_device_credential_binding, decode_invitation,
     decode_join_proof, encode_device_credential_binding, encode_invitation, encode_join_proof,
 };
-use anyhow::{Context, bail, ensure};
 use rmcp::handler::server::{router::tool::ToolRouter, wrapper::Parameters};
 use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
-use rmcp::service::ServerInitializeError;
-use rmcp::{Json, ServerHandler, ServiceExt, schemars, tool, tool_handler, tool_router};
+use rmcp::{Json, ServerHandler, schemars, tool, tool_handler, tool_router};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use tokio::sync::watch;
-use tokio::time::timeout;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::application::{
@@ -846,7 +842,7 @@ struct ShortCodePairingSyncResult {
 }
 
 #[derive(Clone)]
-pub(crate) struct StdioServer {
+pub(crate) struct OperationRouter {
     conversations: ConversationCoordinator,
     applications: Option<ApplicationService<RelayClient>>,
     pairings: Option<PairingService<RelayClient>>,
@@ -856,7 +852,7 @@ pub(crate) struct StdioServer {
 }
 
 #[tool_router]
-impl StdioServer {
+impl OperationRouter {
     pub(crate) fn new(
         conversations: ConversationCoordinator,
         applications: Option<ApplicationService<RelayClient>>,
@@ -2673,126 +2669,12 @@ fn collaboration_policy_operation_error(error: ApplicationServiceError) -> Strin
 }
 
 #[tool_handler(router = self.tool_router)]
-impl ServerHandler for StdioServer {
+impl ServerHandler for OperationRouter {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_server_info(
             Implementation::new(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION")),
         )
     }
-}
-
-#[must_use]
-pub(crate) fn local_stdio_authorization(allow_write: bool) -> AuthorizationHook {
-    Arc::new(move |context| match context.method {
-        "initialize"
-        | "get_identity"
-        | "list_conversations"
-        | "read_messages"
-        | "list_request_service_channels"
-        | "read_request_service_inbox"
-        | "delivery_status"
-        | "get_message_delivery_status"
-        | "get_pairing_status"
-        | "get_short_code_pairing_status"
-        | "list_trusted_devices"
-        | "get_repeat_pairing_status"
-        | "get_conversation_wake"
-        | "get_collaboration_policy_status"
-        | "inspect_collaboration_policy_proposal" => Ok(()),
-        "create_conversation"
-        | "create_request_service_channel"
-        | "create_pairing_capability"
-        | "create_pairing_rendezvous"
-        | "create_short_code_pairing"
-        | "claim_short_code_pairing"
-        | "confirm_short_code_pairing"
-        | "sync_short_code_pairing"
-        | "cancel_short_code_pairing"
-        | "set_trusted_device_alias"
-        | "set_conversation_wake"
-        | "start_repeat_pairing"
-        | "sync_repeat_pairing"
-        | "cancel_repeat_pairing"
-        | "redeem_pairing_capability"
-        | "redeem_pairing_rendezvous"
-        | "authorize_pairing_joiner"
-        | "authorize_pairing_inviter"
-        | "sync_pairing"
-        | "cancel_pairing"
-        | "create_invitation"
-        | "create_join_proof"
-        | "add_member"
-        | "accept_welcome"
-        | "remove_member"
-        | "change_member_role"
-        | "send_message"
-        | "send_directed_request"
-        | "propose_collaboration_policy"
-        | "propose_collaboration_policy_source"
-        | "resume_collaboration_policy_proposal"
-        | "accept_collaboration_policy"
-        | "reject_collaboration_policy"
-        | "revoke_collaboration_policy"
-        | "sync_messages"
-        | "set_active_conversation"
-        | "set_auto_delivery"
-        | "watch_messages"
-            if allow_write =>
-        {
-            Ok(())
-        }
-        _ => bail!("MCP method is not authorized"),
-    })
-}
-
-pub(crate) async fn run_stdio_server(
-    server: StdioServer,
-    mut shutdown: watch::Receiver<bool>,
-) -> anyhow::Result<()> {
-    (server.authorize)(AuthorizationContext {
-        method: "initialize",
-    })?;
-    ensure_stdout_safe_diagnostics("stderr")?;
-
-    let service = tokio::select! {
-        result = server.serve(rmcp::transport::stdio()) => {
-            match result {
-                Ok(service) => service,
-                Err(
-                    ServerInitializeError::ConnectionClosed(_) |
-                    ServerInitializeError::Cancelled,
-                ) => return Ok(()),
-                Err(error) => {
-                    return Err(error).context("starting MCP stdio transport");
-                }
-            }
-        }
-        _ = wait_for_shutdown(&mut shutdown) => {
-            close_stdio_input();
-            return Ok(());
-        }
-    };
-    let cancellation = service.cancellation_token();
-    let mut waiting = tokio::spawn(service.waiting());
-
-    tokio::select! {
-        result = &mut waiting => {
-            result
-                .context("joining MCP stdio service")?
-                .context("waiting for MCP stdio service")?;
-        }
-        _ = wait_for_shutdown(&mut shutdown) => {
-            close_stdio_input();
-            cancellation.cancel();
-            timeout(Duration::from_secs(5), &mut waiting)
-                .await
-                .context("waiting for MCP stdio shutdown")?
-                .context("joining MCP stdio service")?
-                .context("waiting for MCP stdio service")?;
-        }
-    }
-
-    Ok(())
 }
 
 fn parse_conversation_id(value: &str) -> Result<ConversationId, String> {
@@ -3326,46 +3208,6 @@ fn send_message_error_from_conversation(error: ConversationCoordinatorError) -> 
     }
 }
 
-fn close_stdio_input() {
-    #[cfg(unix)]
-    unsafe {
-        // SAFETY: the process is shutting down its stdio protocol transport, and
-        // closing this process-owned descriptor unblocks Tokio's stdin reader.
-        let _ = libc::close(libc::STDIN_FILENO);
-    }
-    #[cfg(windows)]
-    unsafe {
-        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
-        use windows_sys::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE};
-
-        // SAFETY: GetStdHandle returns the process-owned stdin handle. It is closed
-        // only during coordinated shutdown to unblock the stdio transport reader.
-        let handle = GetStdHandle(STD_INPUT_HANDLE);
-        if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
-            let _ = CloseHandle(handle);
-        }
-    }
-}
-
-pub fn ensure_stdout_safe_diagnostics(stream_name: &str) -> anyhow::Result<()> {
-    ensure!(
-        stream_name != "stdout",
-        "stdout is reserved for the MCP stdio transport"
-    );
-    Ok(())
-}
-
-async fn wait_for_shutdown(shutdown: &mut watch::Receiver<bool>) {
-    loop {
-        if *shutdown.borrow() {
-            return;
-        }
-        if shutdown.changed().await.is_err() {
-            return;
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -3382,9 +3224,8 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        AuthorizationContext, AuthorizationHook, DeliveryHealth, StdioServer,
-        collaboration_policy_operation_error, compile_collaboration_policy_tool_source,
-        ensure_stdout_safe_diagnostics, local_stdio_authorization, pairing_status_result,
+        DeliveryHealth, OperationRouter, collaboration_policy_operation_error,
+        compile_collaboration_policy_tool_source, pairing_status_result,
         parse_collaboration_policy_digest, parse_collaboration_policy_proposal_id,
         parse_short_code_sas, short_code_pairing_status_result,
     };
@@ -3407,7 +3248,7 @@ mod tests {
             "../../../fixtures/local-service/v1/copilot-tools.json"
         ))
         .unwrap();
-        let actual = serde_json::to_value(StdioServer::tool_router().list_all()).unwrap();
+        let actual = serde_json::to_value(OperationRouter::tool_router().list_all()).unwrap();
         assert_eq!(actual, expected);
         assert!(actual.as_array().unwrap().iter().all(|tool| {
             !matches!(
@@ -3428,222 +3269,14 @@ mod tests {
     }
 
     #[test]
-    fn request_service_inspection_is_readonly_but_creation_requires_write_authority() {
-        let read_only = local_stdio_authorization(false);
-        for method in [
-            "list_request_service_channels",
-            "read_request_service_inbox",
-        ] {
-            assert!(read_only(AuthorizationContext { method }).is_ok());
-        }
-        assert!(
-            read_only(AuthorizationContext {
-                method: "create_request_service_channel"
-            })
-            .is_err()
-        );
-    }
-
-    #[test]
     #[ignore = "regenerates the checked-in Copilot tool contract fixture"]
     fn regenerate_copilot_tool_contract_fixture() {
-        let tools = StdioServer::tool_router().list_all();
+        let tools = OperationRouter::tool_router().list_all();
         let mut bytes = serde_json::to_vec_pretty(&tools).unwrap();
         bytes.push(b'\n');
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/local-service/v1/copilot-tools.json");
         std::fs::write(path, bytes).unwrap();
-    }
-
-    #[test]
-    fn authorization_hook_is_explicit_and_deterministic() {
-        let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let observed = called.clone();
-        let hook: AuthorizationHook = Arc::new(move |context: AuthorizationContext<'_>| {
-            assert_eq!(context.method, "initialize");
-            observed.store(true, std::sync::atomic::Ordering::SeqCst);
-            Ok(())
-        });
-
-        hook(AuthorizationContext {
-            method: "initialize",
-        })
-        .unwrap();
-        assert!(called.load(std::sync::atomic::Ordering::SeqCst));
-        let read_only = local_stdio_authorization(false);
-        read_only(AuthorizationContext {
-            method: "initialize",
-        })
-        .unwrap();
-        read_only(AuthorizationContext {
-            method: "list_conversations",
-        })
-        .unwrap();
-        read_only(AuthorizationContext {
-            method: "get_identity",
-        })
-        .unwrap();
-        read_only(AuthorizationContext {
-            method: "get_pairing_status",
-        })
-        .unwrap();
-        read_only(AuthorizationContext {
-            method: "get_short_code_pairing_status",
-        })
-        .unwrap();
-        read_only(AuthorizationContext {
-            method: "list_trusted_devices",
-        })
-        .unwrap();
-        read_only(AuthorizationContext {
-            method: "get_repeat_pairing_status",
-        })
-        .unwrap();
-        assert!(
-            read_only(AuthorizationContext {
-                method: "create_conversation",
-            })
-            .is_err()
-        );
-        assert!(
-            read_only(AuthorizationContext {
-                method: "create_pairing_capability",
-            })
-            .is_err()
-        );
-        assert!(
-            read_only(AuthorizationContext {
-                method: "create_pairing_rendezvous",
-            })
-            .is_err()
-        );
-        assert!(
-            read_only(AuthorizationContext {
-                method: "propose_collaboration_policy",
-            })
-            .is_err()
-        );
-        let writable = local_stdio_authorization(true);
-        writable(AuthorizationContext {
-            method: "create_conversation",
-        })
-        .unwrap();
-        writable(AuthorizationContext {
-            method: "create_invitation",
-        })
-        .unwrap();
-        writable(AuthorizationContext {
-            method: "accept_welcome",
-        })
-        .unwrap();
-        writable(AuthorizationContext {
-            method: "create_pairing_capability",
-        })
-        .unwrap();
-        writable(AuthorizationContext {
-            method: "create_pairing_rendezvous",
-        })
-        .unwrap();
-        for method in [
-            "create_short_code_pairing",
-            "claim_short_code_pairing",
-            "confirm_short_code_pairing",
-            "sync_short_code_pairing",
-            "cancel_short_code_pairing",
-        ] {
-            writable(AuthorizationContext { method }).unwrap();
-        }
-        for method in [
-            "set_trusted_device_alias",
-            "start_repeat_pairing",
-            "sync_repeat_pairing",
-            "cancel_repeat_pairing",
-        ] {
-            writable(AuthorizationContext { method }).unwrap();
-        }
-        writable(AuthorizationContext {
-            method: "redeem_pairing_capability",
-        })
-        .unwrap();
-        writable(AuthorizationContext {
-            method: "redeem_pairing_rendezvous",
-        })
-        .unwrap();
-        writable(AuthorizationContext {
-            method: "authorize_pairing_joiner",
-        })
-        .unwrap();
-        writable(AuthorizationContext {
-            method: "authorize_pairing_inviter",
-        })
-        .unwrap();
-        writable(AuthorizationContext {
-            method: "sync_pairing",
-        })
-        .unwrap();
-        writable(AuthorizationContext {
-            method: "cancel_pairing",
-        })
-        .unwrap();
-        writable(AuthorizationContext {
-            method: "set_active_conversation",
-        })
-        .unwrap();
-        for method in [
-            "propose_collaboration_policy",
-            "propose_collaboration_policy_source",
-            "resume_collaboration_policy_proposal",
-            "accept_collaboration_policy",
-            "reject_collaboration_policy",
-            "revoke_collaboration_policy",
-        ] {
-            writable(AuthorizationContext { method }).unwrap();
-        }
-        assert!(writable(AuthorizationContext { method: "unknown" }).is_err());
-        read_only(AuthorizationContext {
-            method: "get_collaboration_policy_status",
-        })
-        .unwrap();
-        read_only(AuthorizationContext {
-            method: "inspect_collaboration_policy_proposal",
-        })
-        .unwrap();
-    }
-
-    #[test]
-    fn delivery_status_reads_without_write_but_muting_requires_write() {
-        let read_only = local_stdio_authorization(false);
-        read_only(AuthorizationContext {
-            method: "delivery_status",
-        })
-        .unwrap();
-        read_only(AuthorizationContext {
-            method: "get_message_delivery_status",
-        })
-        .unwrap();
-        assert!(
-            read_only(AuthorizationContext {
-                method: "set_auto_delivery",
-            })
-            .is_err()
-        );
-        assert!(
-            read_only(AuthorizationContext {
-                method: "set_active_conversation",
-            })
-            .is_err()
-        );
-        local_stdio_authorization(true)(AuthorizationContext {
-            method: "set_auto_delivery",
-        })
-        .unwrap();
-    }
-
-    #[test]
-    fn stdout_is_rejected_for_diagnostics() {
-        let error = ensure_stdout_safe_diagnostics("stdout").unwrap_err();
-        assert!(error.to_string().contains("stdout"));
-        assert!(ensure_stdout_safe_diagnostics("stderr").is_ok());
     }
 
     #[test]
@@ -3722,12 +3355,12 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let coordinator = open_coordinator(root.path(), "history-json");
         let conversation = coordinator.create().unwrap();
-        let server = StdioServer::new(
+        let server = OperationRouter::new(
             coordinator,
             None,
             None,
             DeliveryHealth::default(),
-            local_stdio_authorization(false),
+            Arc::new(|_| Ok(())),
         );
         let base = json!({
             "conversation_id": super::encode_hex(conversation.conversation_id.as_bytes())
@@ -3795,7 +3428,7 @@ mod tests {
     async fn message_history_authorizes_before_query_or_conversation_inspection() {
         let root = tempfile::tempdir().unwrap();
         let coordinator = open_coordinator(root.path(), "history-denied");
-        let server = StdioServer::new(
+        let server = OperationRouter::new(
             coordinator,
             None,
             None,
@@ -3829,13 +3462,7 @@ mod tests {
         let conversation = coordinator.create().unwrap();
         let health = DeliveryHealth::default();
         health.set_degraded(true);
-        let server = StdioServer::new(
-            coordinator,
-            None,
-            None,
-            health,
-            local_stdio_authorization(false),
-        );
+        let server = OperationRouter::new(coordinator, None, None, health, Arc::new(|_| Ok(())));
         let mut request = json!({
             "conversation_id": super::encode_hex(conversation.conversation_id.as_bytes()),
             "message_id": "01".repeat(16)
@@ -3876,7 +3503,7 @@ mod tests {
     async fn message_delivery_authorizes_before_conversation_lookup() {
         let root = tempfile::tempdir().unwrap();
         let coordinator = open_coordinator(root.path(), "diagnostic-denied");
-        let server = StdioServer::new(
+        let server = OperationRouter::new(
             coordinator,
             None,
             None,
@@ -3936,12 +3563,12 @@ mod tests {
             .store()
             .activate_collaboration_policy(conversation.conversation_id, digest, 123)
             .unwrap();
-        let server = StdioServer::new(
+        let server = OperationRouter::new(
             coordinator,
             None,
             None,
             DeliveryHealth::default(),
-            local_stdio_authorization(true),
+            Arc::new(|_| Ok(())),
         );
         let payload = serde_json::to_vec(&json!({
             "conversation_id": super::encode_hex(conversation.conversation_id.as_bytes())
@@ -4121,12 +3748,12 @@ mod tests {
     #[tokio::test]
     async fn in_memory_client_observes_deterministic_server_identity() {
         let root = tempfile::tempdir().unwrap();
-        let server_state = StdioServer::new(
+        let server_state = OperationRouter::new(
             open_coordinator(root.path(), "mcp-test"),
             None,
             None,
             DeliveryHealth::default(),
-            local_stdio_authorization(true),
+            Arc::new(|_| Ok(())),
         );
         let (server_transport, client_transport) = tokio::io::duplex(4096);
         let server = tokio::spawn(async move {
@@ -4221,12 +3848,12 @@ mod tests {
         let health = DeliveryHealth::default();
         health.set_watched_conversations(2);
         health.set_degraded(true);
-        let server_state = StdioServer::new(
+        let server_state = OperationRouter::new(
             open_coordinator(root.path(), "mcp-delivery"),
             None,
             None,
             health,
-            local_stdio_authorization(true),
+            Arc::new(|_| Ok(())),
         );
         let (server_transport, client_transport) = tokio::io::duplex(4096);
         let server = tokio::spawn(async move {

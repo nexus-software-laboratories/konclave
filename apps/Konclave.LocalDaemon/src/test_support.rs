@@ -129,7 +129,6 @@ impl ProfileSource for TestProfileSettings {
             profile.clone(),
             ProfileCustody::ExternalFile(key),
             read_relay_installation(&self.root)?,
-            false,
         ))
     }
 }
@@ -229,11 +228,6 @@ impl TestProfileRoot {
     /// Returns the wrapping-key path bound to one profile.
     pub(crate) fn key_path(&self, profile: &str) -> PathBuf {
         self.settings().key_path(profile)
-    }
-
-    /// Creates one profile's wrapping key and returns its path.
-    pub(crate) fn ensure_key(&self, profile: &str) -> PathBuf {
-        self.settings().ensure_key(profile)
     }
 
     pub(crate) fn settings(&self) -> TestProfileSettings {

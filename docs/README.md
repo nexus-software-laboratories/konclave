@@ -101,7 +101,6 @@ This is the repository's Markdown reference, not a separately deployed website.
 - [Daemon profiles and recovery](development/daemon-profiles.md)
 - [Local message delivery diagnostics](development/local-delivery-diagnostics.md)
 - [Harness-neutral adapter transport spike](development/adapter-transport-spike.md)
-- [Adapter channel authentication](development/adapter-channel-authentication.md)
 - [Shared local service transport](development/local-service-transport.md)
 - [Copilot delivery safety](development/copilot-delivery-safety.md)
 - [Collaboration policy contracts](development/collaboration-policies.md)

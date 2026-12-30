@@ -1294,7 +1294,6 @@ mod tests {
                 profile.clone(),
                 ProfileCustody::ExternalFile(self.broken_key.clone()),
                 None,
-                false,
             ))
         }
     }

@@ -20,10 +20,6 @@ pub struct TelemetryGuard {
     _local_failure_log: Option<LocalFailureLogGuard>,
 }
 
-pub fn init() -> anyhow::Result<TelemetryGuard> {
-    init_with_failure_log(None)
-}
-
 #[cfg(feature = "rust-service-mcp")]
 pub(crate) async fn init_shared(
     installation_path: &std::path::Path,

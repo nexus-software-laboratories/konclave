@@ -172,7 +172,6 @@ $ownedCases = [ordered]@{
         'crates/Konclave.BoundedDocuments/src/lib.rs'
         'crates/Konclave.CollaborationPolicies/src/lib.rs'
         'crates/Konclave.AdapterSdk/src/lib.rs'
-        'crates/Konclave.AdapterTransport/src/lib.rs'
         'crates/Konclave.LocalAuthorizationStore/src/lib.rs'
         'crates/Konclave.LocalFraming/src/lib.rs'
         'crates/Konclave.LocalServiceClient/src/lib.rs'

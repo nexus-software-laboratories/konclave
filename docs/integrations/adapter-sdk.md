@@ -1,9 +1,8 @@
 # Harness-neutral adapter SDK
 
 Konclave's active adapter boundary is the authenticated shared local service from
-[ADR 0008](../adr/adr-0008-shared-local-service.md). The older
-`Konclave.AdapterTransport` binary channel remains only for compatibility drain and
-is not the API new harnesses should implement.
+[ADR 0008](../adr/adr-0008-shared-local-service.md). Harnesses attach as clients;
+they do not launch a service per session.
 
 `Konclave.AdapterSdk` provides the Rust reference client for automatic delivery.
 Non-Rust adapters implement the same JSON operations and verify themselves against

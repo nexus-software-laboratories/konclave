@@ -10,7 +10,6 @@ use tokio::task::{JoinError, JoinHandle, JoinSet};
 use tokio::time::timeout;
 
 use crate::activity::ProfileActivity;
-use crate::adapter::AdapterLaunchConfig;
 use crate::application::ApplicationService;
 use crate::conversation::ConversationCoordinator;
 use crate::health::DeliveryHealth;
@@ -34,7 +33,6 @@ pub(crate) struct ProfileRuntime {
     pub(crate) conversations: ConversationCoordinator,
     pub(crate) applications: Option<ApplicationService<RelayClient>>,
     pub(crate) pairings: Option<PairingService<RelayClient>>,
-    pub(crate) allow_mcp_write: bool,
     pub(crate) profile_id: String,
 }
 
@@ -50,7 +48,6 @@ pub(crate) struct ProfileServices {
     applications: Option<ApplicationService<RelayClient>>,
     pairings: Option<PairingService<RelayClient>>,
     health: DeliveryHealth,
-    allow_mcp_write: bool,
 }
 
 impl ProfileServices {
@@ -82,11 +79,6 @@ impl ProfileServices {
     pub(crate) fn activity(&self) -> &ProfileActivity {
         self.conversations.activity()
     }
-
-    /// Reports whether this profile authorizes state-changing local tool calls.
-    pub(crate) fn allow_mcp_write(&self) -> bool {
-        self.allow_mcp_write
-    }
 }
 
 /// Prints only bounded routing state, never the profile's keys or plaintext.
@@ -105,10 +97,6 @@ impl core::fmt::Debug for ProfileServices {
 }
 
 /// One supervised future built from a profile's own services and stop signal.
-///
-/// The profile task set is identical for every host. A process-specific surface, such
-/// as the compatibility stdio host or a later client dispatcher, is expressed as an
-/// attachment instead of a second copy of the lifecycle.
 pub(crate) type ProfileAttachment = Box<
     dyn FnOnce(
             &ProfileServices,
@@ -124,6 +112,7 @@ pub(crate) struct ProfileHostOptions {
 }
 
 impl ProfileHostOptions {
+    #[cfg(test)]
     /// Adds one supervised future to the profile task set.
     #[must_use]
     pub(crate) fn with_attachment(mut self, attachment: ProfileAttachment) -> Self {
@@ -169,7 +158,6 @@ impl ProfileHost {
             conversations,
             applications,
             pairings,
-            allow_mcp_write,
             profile_id,
         } = runtime;
         let pairing_retry_seed = conversations
@@ -181,7 +169,6 @@ impl ProfileHost {
             applications,
             pairings,
             health: DeliveryHealth::default(),
-            allow_mcp_write,
         };
 
         let (stop_tx, stop_rx) = watch::channel(false);
@@ -262,6 +249,7 @@ impl ProfileHost {
         join_profile_tasks(joined)
     }
 
+    #[cfg(test)]
     /// Runs until the owning process requests shutdown or the task set ends first.
     ///
     /// # Errors
@@ -295,65 +283,9 @@ impl ProfileHost {
     }
 }
 
-/// Runs one profile through the legacy stdio MCP and adapter bindings.
-///
-/// The profile itself contains no process-global configuration. The compatibility
-/// host supplies every binding explicitly, as attachments over the same profile task
-/// set the shared-service supervisor uses, so the two hosts cannot drift apart.
-pub(crate) async fn run_legacy_until<F>(
-    profile: ProfileRuntime,
-    adapter_config: Option<AdapterLaunchConfig>,
-    shutdown: F,
-) -> anyhow::Result<()>
-where
-    F: Future<Output = ()>,
-{
-    let options = ProfileHostOptions::default()
-        .with_attachment(legacy_mcp_attachment())
-        .with_attachment(legacy_adapter_attachment(adapter_config));
-    ProfileHost::start(profile, options)?
-        .run_until(shutdown)
-        .await
-}
-
-/// Serves this profile's tools over the stdio transport the harness launched.
-fn legacy_mcp_attachment() -> ProfileAttachment {
-    Box::new(|services: &ProfileServices, stop| {
-        let server = crate::mcp::StdioServer::new(
-            services.conversations().clone(),
-            services.applications().cloned(),
-            services.pairings().cloned(),
-            services.health().clone(),
-            crate::mcp::local_stdio_authorization(services.allow_mcp_write()),
-        );
-        Box::pin(crate::mcp::run_stdio_server(server, stop))
-    })
-}
-
-/// Maintains the outbound delivery channel to the adapter that launched this profile.
-fn legacy_adapter_attachment(adapter_config: Option<AdapterLaunchConfig>) -> ProfileAttachment {
-    Box::new(move |services: &ProfileServices, stop| {
-        let store = services.conversations().store();
-        let profile_id = services.profile_id().to_string();
-        let health = services.health().clone();
-        let idle = stop.clone();
-        Box::pin(async move {
-            crate::adapter::run_adapter_channel(adapter_config, store, &profile_id, health, stop)
-                .await;
-            // A session that launched no adapter still serves MCP and still recovers
-            // relay state. Completing here would look like a component that finished
-            // its work, which stops the whole profile.
-            wait_for_shutdown(idle).await;
-            Ok(())
-        })
-    })
-}
-
 /// Owns the profile task set until every component has stopped.
 ///
-/// One component finishing means this profile is stopping: the compatibility host
-/// ends when its stdio peer disconnects, and a permanent relay or pairing failure
-/// must not leave a half-supervised profile behind. Remaining components are asked to
+/// A failed component must not leave a half-supervised profile behind. Remaining components are asked to
 /// stop within the component deadline. Actual native callbacks are then joined
 /// before final state publication and persistence ownership release.
 async fn supervise(
@@ -461,12 +393,9 @@ mod tests {
     use std::time::Duration;
 
     use KonclaveClientLibrary::{RelayAccessCredential, RelayClient, RelayEndpoint};
-    use tokio::sync::{oneshot, watch};
+    use tokio::sync::oneshot;
 
-    use super::{
-        ProfileHost, ProfileHostOptions, ProfileRunState, ProfileServices,
-        legacy_adapter_attachment,
-    };
+    use super::{ProfileHost, ProfileHostOptions, ProfileRunState, ProfileServices};
     use crate::application::ApplicationService;
     use crate::conversation::ConversationCoordinatorError;
     use crate::native_workers::NativeWorkerError;
@@ -588,7 +517,6 @@ mod tests {
         );
         assert!(host.services().applications().is_none());
         assert!(host.services().pairings().is_none());
-        assert!(!host.services().allow_mcp_write());
         assert_eq!(*host.watch_run_state().borrow(), ProfileRunState::Running);
         host.shutdown().await.unwrap();
     }
@@ -651,27 +579,6 @@ mod tests {
         let reported = format!("{error:#}");
         assert!(reported.contains("first attachment failed"), "{reported}");
         assert!(reported.contains("second attachment failed"), "{reported}");
-    }
-
-    #[tokio::test]
-    async fn an_unconfigured_adapter_never_ends_the_profile_but_still_stops() {
-        let root = TestProfileRoot::new();
-        let runtime = initialize_profile(root.config("adapterless"))
-            .await
-            .unwrap();
-        let host = ProfileHost::start(runtime, ProfileHostOptions::default()).unwrap();
-        let (stop, stopping) = watch::channel(false);
-
-        let idle = legacy_adapter_attachment(None)(host.services(), stopping.clone());
-        assert!(
-            tokio::time::timeout(Duration::ZERO, idle).await.is_err(),
-            "an absent adapter must not report a finished component"
-        );
-
-        let stopping = legacy_adapter_attachment(None)(host.services(), stopping);
-        stop.send(true).unwrap();
-        stopping.await.unwrap();
-        host.shutdown().await.unwrap();
     }
 
     #[tokio::test]

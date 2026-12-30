@@ -66,6 +66,7 @@ jobs:
             exit 1
           fi
           cargo fmt --package KonclaveLocalServiceTransport -- --check
+          cargo test --locked --package KonclaveLocalDaemon --test shared_delivery --test shared_service_process --test relay_diagnostics_opacity
           cargo test --locked --package KonclaveLocalDaemon --lib profile_lifecycle::tests
           cargo test --locked --package KonclaveLocalDaemon --lib profile_runtime::tests
           cargo test --locked --package KonclaveLocalDaemon --lib profile_supervisor::tests
