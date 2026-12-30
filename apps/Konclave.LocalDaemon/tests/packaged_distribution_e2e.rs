@@ -42,6 +42,7 @@ use tokio::process::{Child, Command as TokioCommand};
 use tokio::time::timeout;
 use zeroize::Zeroizing;
 
+use support::installation::finish_delivery_event;
 use support::shared_service::{
     SessionConnectionRequest, SharedServiceProcess, complete_pairing, connect,
     connect_with_session_identity, identity, rpc,
@@ -515,21 +516,6 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
         && haystack
             .windows(needle.len())
             .any(|window| window == needle)
-}
-
-async fn finish_delivery_event(
-    delivery: &mut KonclaveLocalServiceTransport::LocalServiceClientStream,
-    event: &serde_json::Value,
-) {
-    rpc(
-        delivery,
-        "delivery.acknowledge",
-        serde_json::json!({
-            "notificationId": event["notificationId"],
-            "leaseGeneration": event["leaseGeneration"]
-        }),
-    )
-    .await;
 }
 
 async fn drain_delivery(delivery: &mut KonclaveLocalServiceTransport::LocalServiceClientStream) {

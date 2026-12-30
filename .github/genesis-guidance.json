@@ -481,13 +481,6 @@
         "owner": "project:konclave"
       },
       {
-        "path": "docs/development/adapter-channel-authentication.md",
-        "title": "Adapter channel authentication",
-        "section": "Development",
-        "order": 32,
-        "owner": "project:konclave"
-      },
-      {
         "path": "docs/development/copilot-delivery-safety.md",
         "title": "Copilot delivery safety",
         "section": "Development",

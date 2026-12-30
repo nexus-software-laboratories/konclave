@@ -29,7 +29,7 @@ use serde::Deserialize;
 use serde_json::json;
 use zeroize::Zeroizing;
 
-use crate::mcp::{StdioServer, encode_hex};
+use crate::mcp::{OperationRouter, encode_hex};
 use crate::profile_runtime::ProfileServices;
 
 pub(crate) use KonclaveLocalDiscovery::SETTINGS_FILE_NAME;
@@ -345,7 +345,7 @@ pub(crate) struct DiscoveryContext<'a> {
     pub(crate) harness: HarnessKind,
     pub(crate) effective: EffectivePolicy,
     pub(crate) services: &'a ProfileServices,
-    pub(crate) handler: &'a StdioServer,
+    pub(crate) handler: &'a OperationRouter,
 }
 
 #[derive(Deserialize)]
@@ -627,7 +627,7 @@ async fn accept(
     Ok(redeemed)
 }
 
-async fn cancel_pairing(handler: &StdioServer, pairing_id: &serde_json::Value) {
+async fn cancel_pairing(handler: &OperationRouter, pairing_id: &serde_json::Value) {
     if let Ok(payload) = serde_json::to_vec(&json!({ "pairing_id": pairing_id })) {
         let _ = handler.dispatch_json("cancel_pairing", &payload).await;
     }

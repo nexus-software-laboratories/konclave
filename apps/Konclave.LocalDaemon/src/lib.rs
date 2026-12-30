@@ -59,22 +59,6 @@ mod test_support;
 
 use std::future::Future;
 
-/// Runs one daemon profile until the owning process requests shutdown.
-///
-/// The console and Windows Service hosts share this entry point so profile,
-/// enrollment, adapter, and shutdown behavior cannot drift between executables.
-///
-/// # Errors
-///
-/// Returns profile configuration, custody, persistence, enrollment, adapter, or
-/// service failures encountered before or during the daemon lifetime.
-pub async fn run_until<F>(shutdown: F) -> anyhow::Result<()>
-where
-    F: Future<Output = ()>,
-{
-    runtime::run_until(shutdown).await
-}
-
 /// Runs the installed multi-profile local service until shutdown.
 ///
 /// # Errors

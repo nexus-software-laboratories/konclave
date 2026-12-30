@@ -326,11 +326,7 @@ jobs:
         shell: pwsh
         working-directory: apps/Konclave.LocalDaemon
         run: |
-          $arguments = @('check', '--bin', 'windows_service')
-          if (Test-Path -LiteralPath 'src/bin/shared_service.rs') {
-            $arguments += @('--bin', 'KonclaveLocalService')
-          }
-          & cargo @arguments
+          cargo check --locked --bin windows_service --bin KonclaveLocalService
           if ($LASTEXITCODE -ne 0) {
             throw 'Windows and shared-service host checks failed.'
           }
@@ -339,52 +335,34 @@ jobs:
         shell: pwsh
         working-directory: apps/Konclave.LocalDaemon
         run: |
-          $sharedService = Test-Path -LiteralPath 'packaging/systemd/KonclaveLocalService.service'
-          $unit = if ($sharedService) {
-            'packaging/systemd/KonclaveLocalService.service'
-          }
-          else {
-            'packaging/systemd/KonclaveLocalDaemon-daemon.service'
-          }
-          $unitLines = Get-Content -LiteralPath $unit
-          $expectedLines = @('Type=simple', 'Restart=on-failure')
-          if ($sharedService) {
-            $expectedLines += 'WantedBy=default.target'
-          }
+          $unitLines = Get-Content -LiteralPath 'packaging/systemd/KonclaveLocalService.service'
+          $expectedLines = @('Type=simple', 'Restart=on-failure', 'WantedBy=default.target',
+            'ExecStart="@SERVICE_BINARY@" --config "@SERVICE_CONFIG@"')
           foreach ($expected in $expectedLines) {
             if ($expected -cnotin $unitLines) {
               throw "systemd unit is missing '$expected'."
             }
           }
-          if (-not ($unitLines | Where-Object { $_ -clike 'ExecStart=*' })) {
-            throw 'systemd unit is missing ExecStart.'
+          if ($unitLines -contains 'DynamicUser=yes') {
+            throw 'Per-user service must not use a dynamic system identity.'
+          }
+          bash -n packaging/systemd/manage-user-service.sh
+          if ($LASTEXITCODE -ne 0) {
+            throw 'systemd manager has invalid shell syntax.'
           }
 
-          if ($sharedService) {
-            if ($unitLines -contains 'DynamicUser=yes') {
-              throw 'Per-user service must not use a dynamic system identity.'
-            }
-            bash -n packaging/systemd/manage-user-service.sh
-            if ($LASTEXITCODE -ne 0) {
-              throw 'systemd manager has invalid shell syntax.'
-            }
-          }
-
-          $plistPath = if ($sharedService) {
-            'packaging/launchd/com.genesis.KonclaveLocalService.plist'
-          }
-          else {
-            'packaging/launchd/com.genesis.KonclaveLocalDaemon.plist'
-          }
+          $plistPath = 'packaging/launchd/com.genesis.KonclaveLocalService.plist'
           [xml]$plist = Get-Content -LiteralPath $plistPath -Raw
           if ($plist.plist.version -ne '1.0' -or $null -eq $plist.plist.dict) {
             throw 'launchd property list is not a plist dictionary.'
           }
-          if ($sharedService) {
-            bash -n packaging/launchd/manage-agent.sh
-            if ($LASTEXITCODE -ne 0) {
-              throw 'launchd manager has invalid shell syntax.'
-            }
+          $arguments = $plist.SelectNodes('/plist/dict/key[.="ProgramArguments"]/following-sibling::*[1]/string')
+          if (($arguments.InnerText -join ' ') -cne '@SERVICE_BINARY@ --config @SERVICE_CONFIG@') {
+            throw 'launchd must start the configured shared service.'
+          }
+          bash -n packaging/launchd/manage-agent.sh
+          if ($LASTEXITCODE -ne 0) {
+            throw 'launchd manager has invalid shell syntax.'
           }
 
           $installer = 'packaging/windows/install-service.ps1'

@@ -45,7 +45,7 @@ impl SharedServiceProcess {
         Self::start_with_stderr(binary, config, Stdio::inherit())
     }
 
-    fn start_with_stderr(binary: &Path, config: &Path, stderr: Stdio) -> Self {
+    pub(super) fn start_with_stderr(binary: &Path, config: &Path, stderr: Stdio) -> Self {
         let child = Command::new(binary)
             .arg("--config")
             .arg(config)
@@ -62,6 +62,20 @@ impl SharedServiceProcess {
         self.child.as_ref().and_then(Child::id).unwrap()
     }
 
+    pub async fn crash(mut self) {
+        let mut child = self.child.take().unwrap();
+        timeout(SHUTDOWN_DEADLINE, child.kill())
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[cfg(windows)]
+    pub async fn shutdown(self) {
+        self.crash().await;
+    }
+
+    #[cfg(unix)]
     pub async fn shutdown(mut self) {
         let process_id = self.id();
         let process_id = i32::try_from(process_id).expect("process identifier exceeds Unix pid_t");
@@ -103,6 +117,15 @@ pub async fn connect(
 pub async fn connect_with_session_identity(
     request: SessionConnectionRequest<'_>,
 ) -> KonclaveLocalServiceTransport::LocalServiceClientStream {
+    try_connect(request).await.unwrap()
+}
+
+pub async fn try_connect(
+    request: SessionConnectionRequest<'_>,
+) -> Result<
+    KonclaveLocalServiceTransport::LocalServiceClientStream,
+    KonclaveLocalServiceTransport::LocalServiceErrorCode,
+> {
     let SessionConnectionRequest {
         endpoint,
         service_key,
@@ -136,7 +159,7 @@ pub async fn connect_with_session_identity(
         )
         .await
         .unwrap();
-        let issued = rpc(
+        let issued = try_rpc(
             &mut issuer_stream,
             "authorization.grant.issue",
             serde_json::json!({
@@ -145,7 +168,7 @@ pub async fn connect_with_session_identity(
                 "harness": "copilot"
             }),
         )
-        .await;
+        .await?;
         drop(issuer_stream);
         let grant = decode_grant(&issued);
         let mut stream = connect_local_service(endpoint).await.unwrap();
@@ -160,7 +183,7 @@ pub async fn connect_with_session_identity(
         )
         .await
         .unwrap();
-        stream
+        Ok(stream)
     })
     .await
     .expect("shared service startup and handshake exceeded the test deadline")
@@ -212,10 +235,20 @@ pub async fn rpc(
     operation: &str,
     payload: serde_json::Value,
 ) -> serde_json::Value {
+    try_rpc(stream, operation, payload)
+        .await
+        .unwrap_or_else(|code| panic!("{operation}: {}", code.as_str()))
+}
+
+pub async fn try_rpc(
+    stream: &mut KonclaveLocalServiceTransport::LocalServiceClientStream,
+    operation: &str,
+    payload: serde_json::Value,
+) -> Result<serde_json::Value, KonclaveLocalServiceTransport::LocalServiceErrorCode> {
     let counter = NEXT_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
     let mut request_id = [0_u8; 16];
     request_id[..8].copy_from_slice(&counter.to_be_bytes());
-    rpc_with_request_id(stream, request_id, operation, payload).await
+    exchange(stream, request_id, operation, payload).await
 }
 
 pub async fn rpc_with_request_id(
@@ -224,6 +257,17 @@ pub async fn rpc_with_request_id(
     operation: &str,
     payload: serde_json::Value,
 ) -> serde_json::Value {
+    exchange(stream, request_id, operation, payload)
+        .await
+        .unwrap()
+}
+
+async fn exchange(
+    stream: &mut KonclaveLocalServiceTransport::LocalServiceClientStream,
+    request_id: [u8; 16],
+    operation: &str,
+    payload: serde_json::Value,
+) -> Result<serde_json::Value, KonclaveLocalServiceTransport::LocalServiceErrorCode> {
     timeout(REQUEST_DEADLINE, async {
         let request = LocalServiceRequest::new(
             RequestId::from_bytes(request_id),
@@ -234,14 +278,9 @@ pub async fn rpc_with_request_id(
         write_request(stream, &request).await.unwrap();
         match read_response(stream).await.unwrap() {
             LocalServiceResponse::Success { payload, .. } => {
-                serde_json::from_slice(&payload).unwrap()
+                Ok(serde_json::from_slice(&payload).unwrap())
             }
-            LocalServiceResponse::Failure { code, .. } => {
-                panic!(
-                    "shared service operation '{operation}' failed: {}",
-                    code.as_str()
-                )
-            }
+            LocalServiceResponse::Failure { code, .. } => Err(code),
         }
     })
     .await

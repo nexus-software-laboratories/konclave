@@ -58,13 +58,12 @@ where
         .context("opening durable local authorization state")?;
     let profile_source = Arc::new(match installation.profile_custody() {
         LocalServiceProfileCustody::Native => {
-            ServiceProfileSettings::new(installation.profile_root().to_path_buf(), false)
+            ServiceProfileSettings::new(installation.profile_root().to_path_buf())
         }
         LocalServiceProfileCustody::ExternalDirectory(directory) => {
             ServiceProfileSettings::with_external_custody(
                 installation.profile_root().to_path_buf(),
                 directory.clone(),
-                false,
             )
         }
     });

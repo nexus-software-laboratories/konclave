@@ -251,14 +251,6 @@ configuration replacement is atomic and retains the owner-protected file policy.
 Profile schema, device identity, MLS state, conversations, and relay principal
 identity do not change.
 
-An unconfigured profile can be provisioned outside MCP by setting both
-`KONCLAVE_RELAY_ENDPOINT` and `KONCLAVE_RELAY_CREDENTIAL_FILE` in the daemon
-environment. The endpoint must satisfy TLS-or-loopback policy. The credential file is
-bounded, read only for first-run provisioning, decoded as one canonical unpadded
-base64url bearer, and immediately sealed into the profile. Later starts do not require
-the file; if the supplied endpoint differs from the sealed profile endpoint, startup
-fails instead of redirecting or replacing the credential.
-
 The application outbox transitions from reserved to ready to accepted. A ready
 envelope that expires before observed acceptance retains its sealed envelope and
 transitions to an explicit terminal-expired state. It no longer consumes retry
@@ -390,27 +382,13 @@ until that binding exists the service opens the profile under its own native cus
 or fails. There is no shared-key fallback and no silent inheritance of a launch-scoped
 key.
 
-Only the compatibility stdio host reads process environment, and only that host binds
-its single profile to the external wrapping-key file named by
-`KONCLAVE_WRAPPING_KEY_FILE`. It builds that profile's configuration directly,
-including its relay installation and first-run provisioning, so a launch-scoped key
-can never become a service-wide custody root. Nothing below that boundary reads
-process-global state, so one process can open unrelated profiles without any of them
-inheriting another profile's custody, relay, or authorization settings.
-
 ## Profile runtime and hosts
 
-One initialized profile owns one supervised task set: relay watch supervision and
-pairing supervision, plus any attachments its host adds. The compatibility stdio host
-adds the MCP stdio server and the outbound adapter channel as attachments over that
-same task set, so the shared service and the compatibility host cannot drift apart.
-
-A component ending means the profile is stopping: the compatibility host exits when
-its stdio peer disconnects, and a permanent relay or pairing failure must not leave a
-half-supervised profile behind. Remaining components are asked to stop and drained
-within a bounded deadline, and every component failure is reported rather than only
-the first one. A session that launched no adapter is not a finished component; the
-profile keeps serving MCP and relay recovery.
+The shared service resolves custody and relay enrollment from installation settings.
+Each initialized profile owns its relay watch and pairing supervisors. Disconnecting
+a client releases its attachment, not the service process. A permanent component
+failure stops that profile's remaining tasks within a bounded deadline and reports
+all component failures.
 
 The task set is owned rather than detached. Coordinated shutdown drains it and reports
 its aggregated outcome; dropping a running host without that shutdown, including while
@@ -575,14 +553,14 @@ verifications, so one sweep remains bounded.
 
 ## MCP application and pairing tools
 
-The stdio daemon exposes `get_identity`, bounded conversation/message tools, and the
+The shared service exposes `get_identity`, bounded conversation/message tools, and the
 membership tools `create_invitation`, `create_join_proof`, `add_member`,
 `accept_welcome`, `remove_member`, and `change_member_role`. Invitation packages carry
 only signed invitation data, opaque routing, and root-verified public bindings.
 JoinProof and Welcome values are one-time protocol capabilities; conversation signing
 keys, KeyPackage private state, provider state, relay credentials, decrypted
 membership control, and sealed persistence records never cross the MCP boundary.
-Stdio is the local process capability boundary, and every handler also passes an
+An authenticated session grant binds the client to one profile. Handlers apply an
 explicit method allowlist before parsing or side effects. Identifiers and bounded
 protocol values use canonical lowercase hex.
 
@@ -623,12 +601,8 @@ cursor after envelope expiry.
 that cursor against the relay and seals the matching GroupCommit receipt before
 publishing the joined profile.
 
-MCP starts read-only. `KONCLAVE_MCP_ALLOW_WRITE=true` (or `1`) must be set in the
-long-lived daemon environment to authorize conversation creation, invitation/join,
-pairing and short-code creation/redemption/authorization/sync/cancellation,
-membership mutation, send, sync, and watch operations. Pairing and short-code status
-remain read-authorized. Invalid
-values fail startup; the daemon never infers write permission from a model request.
+The service checks grant capabilities and current authorization for the operation.
+A tool request alone does not confer write permission.
 
 `watch_messages` owns one cancellable WebSocket session and returns after one replay
 page. It remains an explicit diagnostic/manual operation, as does `sync_messages`;

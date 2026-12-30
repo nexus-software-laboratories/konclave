@@ -55,7 +55,7 @@ use crate::local_failure_diagnostics::{
     ConnectionReference, FailureContext, FailureStage, record_code, record_failure,
     record_failure_at,
 };
-use crate::mcp::{AuthorizationContext, AuthorizationHook, StdioServer};
+use crate::mcp::{AuthorizationContext, AuthorizationHook, OperationRouter};
 use crate::persistence::{
     ActiveDirectedRequestClaim, ClaimDirectedRequest, ClaimedRemoteEvent,
     CollaborationActionAuthorization, CompleteDirectedRequest, DirectedRequestClaim,
@@ -91,7 +91,7 @@ const MAX_PENDING_USER_PRESENCE_REQUESTS: usize = 32;
 ///
 /// Secret custody and the validated live authorization runtime are injected rather
 /// than read from process-global defaults. Invalid durable authority therefore fails
-/// before an endpoint is opened and can never select the legacy per-session host.
+/// before an endpoint is opened.
 pub(crate) struct SharedLocalServiceConfig {
     pub(crate) endpoint: LocalServiceEndpoint,
     pub(crate) service_identity: Arc<LocalServiceIdentity>,
@@ -1299,7 +1299,7 @@ fn parse_harness(value: &str) -> Option<HarnessKind> {
     }
 }
 
-fn operation_handler(services: &ProfileServices) -> StdioServer {
+fn operation_handler(services: &ProfileServices) -> OperationRouter {
     let authorize: AuthorizationHook = Arc::new(|context: AuthorizationContext<'_>| {
         if is_tool_operation(context.method) || is_command_operation(context.method) {
             Ok(())
@@ -1307,7 +1307,7 @@ fn operation_handler(services: &ProfileServices) -> StdioServer {
             anyhow::bail!("local service operation is not authorized")
         }
     });
-    StdioServer::new(
+    OperationRouter::new(
         services.conversations().clone(),
         services.applications().cloned(),
         services.pairings().cloned(),
@@ -1321,7 +1321,7 @@ struct ClientRequestState {
     authorization: Arc<LiveAuthorizationRuntime>,
     consumer: AdapterConsumerId,
     grant: SessionGrant,
-    handler: StdioServer,
+    handler: OperationRouter,
     services: ProfileServices,
     store: Arc<crate::persistence::ProfileStore>,
     delivery: Option<DeliveryAttachment>,
