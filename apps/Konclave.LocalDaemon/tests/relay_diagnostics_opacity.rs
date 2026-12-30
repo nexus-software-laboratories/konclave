@@ -13,9 +13,12 @@ mod support;
 
 use std::sync::{Arc, Mutex};
 
+use KonclaveLocalServiceTransport::LocalServiceErrorCode;
+use serde_json::json;
 use support::{
     installation::{Installation, await_text, send},
     join_conversation,
+    shared_service::try_rpc,
 };
 use tracing_subscriber::layer::{Layer as _, SubscriberExt as _};
 use tracing_subscriber::util::SubscriberInitExt as _;
@@ -96,10 +99,27 @@ async fn an_exchange_leaves_no_plaintext_in_diagnostics_or_storage() {
     await_text(&mut bob, FIRST_SECRET).await;
     send(&mut bob, &conversation_id, 43, SECOND_SECRET).await;
     await_text(&mut alice, SECOND_SECRET).await;
-    drop((alice, bob));
+    // Successful traffic can be silent. Force a real, classified lease refusal.
+    let mut competing = installation.session(1).await;
+    assert_eq!(
+        try_rpc(
+            &mut competing,
+            "delivery.claim",
+            json!({"maxEvents": 1, "waitMilliseconds": 0}),
+        )
+        .await,
+        Err(LocalServiceErrorCode::ProfileUnavailable)
+    );
+    drop((alice, bob, competing));
     service.shutdown().await;
     let diagnostics = installation.diagnostics();
-    assert!(!diagnostics.is_empty(), "expected service diagnostics");
+    let failure_log = std::fs::read_to_string(
+        installation
+            .config
+            .with_file_name("konclave-local-diagnostics.log"),
+    )
+    .unwrap();
+    assert!(failure_log.contains("adapter_consumer_active"));
     let relay_diagnostics = captured.contents();
     assert!(
         !relay_diagnostics.is_empty(),
@@ -109,6 +129,7 @@ async fn an_exchange_leaves_no_plaintext_in_diagnostics_or_storage() {
     for (source, text) in [
         ("relay tracing", relay_diagnostics),
         ("service diagnostics", diagnostics),
+        ("service failure log", failure_log),
     ] {
         for secret in [FIRST_SECRET, SECOND_SECRET] {
             assert!(
