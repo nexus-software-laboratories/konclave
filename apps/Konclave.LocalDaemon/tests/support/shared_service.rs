@@ -299,19 +299,23 @@ pub async fn complete_pairing(
     second: &mut KonclaveLocalServiceTransport::LocalServiceClientStream,
 ) -> (String, String) {
     timeout(Duration::from_secs(30), async {
-        let created = rpc(first, "create_pairing_rendezvous", serde_json::json!({})).await;
-        let token = Zeroizing::new(created["token"].as_str().unwrap().to_string());
-        let pairing_id = created["pairing"]["pairing_id"]
-            .as_str()
-            .unwrap()
-            .to_string();
+        let mut created = rpc(first, "create_pairing_rendezvous", serde_json::json!({})).await;
+        assert!(created.get("capability").is_none());
+        let serde_json::Value::String(token) = created["token"].take() else {
+            panic!("missing compact rendezvous token");
+        };
+        let token = Zeroizing::new(token);
+        assert_eq!(token.len(), 26);
         let redeemed = rpc(
             second,
             "redeem_pairing_rendezvous",
             serde_json::json!({"token": token.as_str()}),
         )
         .await;
-        assert_eq!(redeemed["pairing_id"], pairing_id);
+        drop(token);
+        let pairing_id = redeemed["pairing_id"].as_str().unwrap().to_string();
+        assert!(created["pairing"]["pairing_id"] == pairing_id);
+        assert_eq!(redeemed["requested_role"], "member");
         let conversation = rpc(second, "create_conversation", serde_json::json!({})).await;
         let conversation_id = conversation["conversation_id"]
             .as_str()
@@ -329,11 +333,11 @@ pub async fn complete_pairing(
         .await;
 
         let mut inviter_authorized = false;
-        for _ in 0..16 {
+        loop {
             let mut first_status = rpc(
                 first,
                 "sync_pairing",
-                serde_json::json!({"pairing_id": pairing_id}),
+                serde_json::json!({"pairing_id": created["pairing"]["pairing_id"]}),
             )
             .await;
             if !inviter_authorized
@@ -344,7 +348,7 @@ pub async fn complete_pairing(
                     first,
                     "authorize_pairing_inviter",
                     serde_json::json!({
-                        "pairing_id": pairing_id,
+                        "pairing_id": pairing["pairing_id"],
                         "inviter_device_id": pairing["inviter_device_id"],
                         "conversation_id": pairing["conversation_id"],
                         "granted_role": pairing["granted_role"]
@@ -362,11 +366,14 @@ pub async fn complete_pairing(
             if first_status["pairing"]["phase"] == "completed"
                 && second_status["pairing"]["phase"] == "completed"
             {
+                for status in [&first_status, &second_status] {
+                    assert!(status["pairing"]["conversation_id"] == conversation_id);
+                    assert_eq!(status["pairing"]["granted_role"], "member");
+                }
                 return (pairing_id, conversation_id);
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        panic!("shared-service pairing did not complete");
     })
     .await
     .expect("shared-service pairing exceeded its deadline")

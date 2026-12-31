@@ -1730,17 +1730,5 @@ async fn packaged_shared_service_pairs_replays_restarts_enforces_policy_and_rema
     drop((first, first_delivery, second, second_delivery));
     restarted.shutdown().await;
 
-    let relay_database = rusqlite::Connection::open_with_flags(
-        &paths.relay_database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
-    let active_principals: i64 = relay_database
-        .query_row(
-            "SELECT count(*) FROM relay_dynamic_principal WHERE status = 1",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(active_principals, 3);
+    assert_eq!(support::active_relay_principals(&paths.relay_database), 3);
 }

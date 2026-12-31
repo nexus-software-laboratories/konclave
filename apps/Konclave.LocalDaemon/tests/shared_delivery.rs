@@ -8,7 +8,7 @@ use serde_json::json;
 use tokio::time::timeout;
 
 use support::installation::{Installation, await_text, claim, finish_delivery_event, send};
-use support::shared_service::{identity, rpc, try_rpc};
+use support::shared_service::{complete_pairing, identity, rpc, try_rpc};
 use support::{join_conversation, pair_with_capability};
 
 async fn await_history(client: &mut LocalServiceClientStream, conversation: &str, text: &str) {
@@ -38,6 +38,63 @@ async fn await_history(client: &mut LocalServiceClientStream, conversation: &str
     })
     .await
     .expect("message did not reach durable history");
+}
+
+async fn receive_exact(
+    client: &mut LocalServiceClientStream,
+    conversation: &str,
+    sender: &str,
+    id: u8,
+    text: &str,
+) {
+    let event = await_text(client, text).await;
+    assert!(event["conversation"] == conversation);
+    assert!(event["sender"] == sender);
+    assert!(event["payload"]["messageId"] == format!("{id:02x}").repeat(16));
+    finish_delivery_event(client, &event).await;
+}
+
+#[tokio::test]
+async fn compact_pairing_delivers_to_an_idle_isolated_endpoint_and_recovers_offline_work() {
+    let (sender, relay) = Installation::new(1).await;
+    let receiver = Installation::on_relay(1, &relay);
+    assert!(sender.endpoint != receiver.endpoint);
+    assert!(sender.profile_root != receiver.profile_root);
+    assert!(sender.service_identity.public_key() != receiver.service_identity.public_key());
+    assert!(sender.adapter_identity.public_key() != receiver.adapter_identity.public_key());
+    let sending_service = sender.start();
+    let receiving_service = receiver.start();
+    assert_ne!(sending_service.id(), receiving_service.id());
+
+    // Identical profile names must still resolve to independent devices.
+    let mut alice = sender.session(0).await;
+    let mut bob = receiver.session(0).await;
+    let alice_id = identity(&mut alice).await;
+    let bob_id = identity(&mut bob).await;
+    assert!(alice_id != bob_id);
+    assert_eq!(relay.active_principals(), 2);
+    let (_, conversation) = complete_pairing(&mut bob, &mut alice).await;
+    assert!(claim(&mut bob, 1, 0).await.is_empty());
+
+    let live = "isolated endpoint live delivery";
+    send(&mut alice, &conversation, 1, live).await;
+    receive_exact(&mut bob, &conversation, &alice_id, 1, live).await;
+    drop(bob);
+    receiving_service.shutdown().await;
+
+    let offline = "isolated endpoint offline delivery";
+    send(&mut alice, &conversation, 2, offline).await;
+    let restarted = receiver.start();
+    let mut bob = receiver.session(0).await;
+    assert!(identity(&mut bob).await == bob_id);
+    receive_exact(&mut bob, &conversation, &alice_id, 2, offline).await;
+    assert!(claim(&mut bob, 1, 0).await.is_empty());
+    assert_eq!(relay.active_principals(), 2);
+    drop((alice, bob));
+    restarted.shutdown().await;
+    sending_service.shutdown().await;
+    relay.assert_opaque(&[live.as_bytes(), offline.as_bytes()]);
+    relay.stop().await;
 }
 
 #[tokio::test]

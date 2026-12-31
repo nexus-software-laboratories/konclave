@@ -26,6 +26,17 @@ use tokio::time::{Duration, timeout};
 
 use shared_service::rpc;
 
+pub fn active_relay_principals(database: &std::path::Path) -> i64 {
+    rusqlite::Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM relay_dynamic_principal WHERE status = 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
 /// A Community Relay instance backed by a real database and served over loopback.
 ///
 /// Tests drive the service against this rather than a stub so that relay behaviour under
@@ -99,6 +110,10 @@ impl TestRelay {
 
     pub fn endpoint(&self) -> &str {
         &self.endpoint
+    }
+
+    pub fn active_principals(&self) -> i64 {
+        active_relay_principals(&self.directory.path().join("relay.sqlite"))
     }
 
     pub async fn stop(self) {
