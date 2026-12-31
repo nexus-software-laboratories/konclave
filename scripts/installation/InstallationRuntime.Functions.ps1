@@ -204,12 +204,12 @@ function Set-OwnerOnlyFile {
         [Parameter(Mandatory)]
         [string]$Path,
 
-        [switch]$RequireInheritedOwnerRule
+        [switch]$RelayBootstrap
     )
 
     $file = Assert-SafeInstallationItem -Path $Path -Kind File
     if ($IsWindows) {
-        if ($RequireInheritedOwnerRule -and $file.LinkType) {
+        if ($RelayBootstrap -and $file.LinkType) {
             throw 'Relay installation configuration cannot be linked.'
         }
         $windowsIdentity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -231,24 +231,24 @@ function Set-OwnerOnlyFile {
             -Kind File) {
             return
         }
-        if ($RequireInheritedOwnerRule) {
+        if ($RelayBootstrap) {
             $rules = @($ownerState.acl.GetAccessRules(
                 $true, $true, [Security.Principal.SecurityIdentifier]
             ))
-            if ($rules.Count -ne 1 -or -not $rules[0].IsInherited -or
-                $rules[0].IdentityReference.Value -cne $identity.Value -or
-                $rules[0].AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or
-                $rules[0].FileSystemRights -ne [Security.AccessControl.FileSystemRights]::FullControl) {
-                $shape = foreach ($rule in $rules) {
-                    $principal = switch ($rule.IdentityReference.Value) {
-                        $identity.Value { 'user' }
-                        'S-1-5-18' { 'system' }
-                        'S-1-5-32-544' { 'administrators' }
-                        default { 'other' }
-                    }
-                    "$principal/$($rule.IsInherited)/$($rule.AccessControlType)/$($rule.FileSystemRights)"
-                }
-                throw "Relay installation configuration lacks an exclusive inherited owner rule. $($ownerState.action) $($ownerState.acl.AreAccessRulesProtected) $($shape -join ';')"
+            # A bootstrap file moved from a temporary name can retain explicit
+            # SYSTEM, Administrators and current-user rules in addition to inheritance.
+            $explicit = @($rules | Where-Object { -not $_.IsInherited })
+            $inherited = @($rules | Where-Object IsInherited)
+            $unexpected = @($rules | Where-Object {
+                $_.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or
+                $_.FileSystemRights -ne [Security.AccessControl.FileSystemRights]::FullControl
+            })
+            if ($ownerState.acl.AreAccessRulesProtected -or $unexpected.Count -ne 0 -or
+                $inherited.Count -ne 1 -or $inherited[0].IdentityReference.Value -cne $identity.Value -or
+                ($explicit.Count -gt 0 -and @(Compare-Object `
+                    -ReferenceObject @($identity.Value, 'S-1-5-18', 'S-1-5-32-544') `
+                    -DifferenceObject @($explicit.IdentityReference.Value)).Count -ne 0)) {
+                throw 'Relay installation configuration has unexpected bootstrap access rules.'
             }
         }
         $security = [Security.AccessControl.FileSecurity]::new()
@@ -910,7 +910,7 @@ function Protect-RelayMigrationState {
         # Bootstrap can leave the file with an inherited rule. Native atomic
         # replacement requires a protected file with an explicit owner-only rule.
         $path = Join-Path $ProfileRoot 'relay-installation.conf'
-        Set-OwnerOnlyFile -Path $path -RequireInheritedOwnerRule
+        Set-OwnerOnlyFile -Path $path -RelayBootstrap
     }
 }
 

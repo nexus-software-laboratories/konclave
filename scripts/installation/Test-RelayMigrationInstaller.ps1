@@ -32,7 +32,7 @@ if ($IsWindows) {
             Protect-RelayMigrationState -ProfileRoot $root
         }
         catch {
-            if ($_.Exception.Message -notlike '*exclusive inherited owner rule*') { throw }
+            if ($_.Exception.Message -notlike '*unexpected bootstrap access rules*') { throw }
             $rejected = $true
         }
         if (-not $rejected) { throw 'A configuration with extra access was silently adopted.' }
