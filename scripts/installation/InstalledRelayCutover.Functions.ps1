@@ -11,7 +11,7 @@ function Test-InstalledRelayCutover {
         [Diagnostics.Process]$SourceRelay
     )
 
-    $paths = Get-InstallationPaths -DataRoot $dataRoot
+    $paths = Get-InstallationPaths -DataRoot $DataRoot
     $journal = Join-Path $paths.profileRoot 'relay-endpoint-migration.sqlite3'
     $destinationState = Join-Path (Split-Path $SourceState) 'destination'
     [void](New-Item -ItemType Directory -Path $destinationState)
@@ -58,7 +58,7 @@ function Test-InstalledRelayCutover {
     $target = Start-FixtureRelay $destinationPort $destinationState
     try {
         [void](Invoke-ServiceManager @service -Action Stop)
-        [void](Set-OwnerOnlyDirectory -Path $paths.profileRoot)
+        Protect-RelayMigrationState -ProfileRoot $paths.profileRoot
         $pending = Invoke-InstalledRelayMigration @migration
         if ($pending.action -cne 'RelayMigrationPendingHealth' -or
             $pending.migratedProfiles -ne $count -or !(Test-Path -LiteralPath $journal)) {

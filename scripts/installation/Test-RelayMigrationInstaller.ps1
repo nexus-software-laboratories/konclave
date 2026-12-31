@@ -7,6 +7,41 @@ $ErrorActionPreference = 'Stop'
 
 . (Join-Path $PSScriptRoot 'InstallationRuntime.Functions.ps1')
 
+if ($IsWindows) {
+    $root = [IO.Directory]::CreateTempSubdirectory('konclave-relay-config-').FullName
+    try {
+        [void](Set-OwnerOnlyDirectory -Path $root)
+        $config = Join-Path $root 'relay-installation.conf'
+        [IO.File]::WriteAllText($config, 'fixture')
+        Protect-RelayMigrationState -ProfileRoot $root
+        Protect-RelayMigrationState -ProfileRoot $root
+        $identity = [Security.Principal.WindowsIdentity]::GetCurrent().User
+        $acl = Get-Acl -LiteralPath $config
+        if (-not (Test-WindowsOwnerOnlyAcl -Acl $acl -Identity $identity -Kind File) -or
+            [IO.File]::ReadAllText($config) -cne 'fixture') {
+            throw 'The inherited relay configuration was not preserved and protected.'
+        }
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+            [Security.Principal.SecurityIdentifier]::new('S-1-5-18'),
+            [Security.AccessControl.FileSystemRights]::Read,
+            [Security.AccessControl.AccessControlType]::Allow
+        ))
+        [IO.FileSystemAclExtensions]::SetAccessControl([IO.FileInfo]::new($config), $acl)
+        $rejected = $false
+        try {
+            Protect-RelayMigrationState -ProfileRoot $root
+        }
+        catch {
+            if ($_.Exception.Message -notlike '*exclusive inherited owner rule*') { throw }
+            $rejected = $true
+        }
+        if (-not $rejected) { throw 'A configuration with extra access was silently adopted.' }
+    }
+    finally {
+        Remove-Item -LiteralPath $root -Recurse -Force
+    }
+}
+
 $paths = [pscustomobject]@{
     serviceConfigPath = 'C:\Konclave\service.json'
 }
@@ -163,7 +198,7 @@ $defaultEvents = [Collections.Generic.List[string]]::new()
 $functionNames = @(
     'Invoke-InstalledRelayMigration',
     'Invoke-ServiceManager',
-    'Set-OwnerOnlyDirectory',
+    'Protect-RelayMigrationState',
     'Wait-InstalledRuntimeHealth'
 )
 $originalFunctions = @{}
@@ -179,10 +214,9 @@ try {
         )
         $defaultEvents.Add("service:$Action")
     }
-    Set-Item -LiteralPath Function:Set-OwnerOnlyDirectory -Value {
-        param([string]$Path)
+    Set-Item -LiteralPath Function:Protect-RelayMigrationState -Value {
+        param([string]$ProfileRoot)
         $defaultEvents.Add('protect')
-        return $Path
     }
     Set-Item -LiteralPath Function:Wait-InstalledRuntimeHealth -Value {
         param(

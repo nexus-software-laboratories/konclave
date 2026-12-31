@@ -202,11 +202,16 @@ function Set-OwnerOnlyDirectory {
 function Set-OwnerOnlyFile {
     param(
         [Parameter(Mandatory)]
-        [string]$Path
+        [string]$Path,
+
+        [switch]$RequireInheritedOwnerRule
     )
 
-    [void](Assert-SafeInstallationItem -Path $Path -Kind File)
+    $file = Assert-SafeInstallationItem -Path $Path -Kind File
     if ($IsWindows) {
+        if ($RequireInheritedOwnerRule -and $file.LinkType) {
+            throw 'Relay installation configuration cannot be linked.'
+        }
         $windowsIdentity = [Security.Principal.WindowsIdentity]::GetCurrent()
         $identity = $windowsIdentity.User
         if ($null -eq $identity) {
@@ -225,6 +230,17 @@ function Set-OwnerOnlyFile {
             -Identity $identity `
             -Kind File) {
             return
+        }
+        if ($RequireInheritedOwnerRule) {
+            $rules = @($ownerState.acl.GetAccessRules(
+                $true, $true, [Security.Principal.SecurityIdentifier]
+            ))
+            if ($rules.Count -ne 1 -or -not $rules[0].IsInherited -or
+                $rules[0].IdentityReference.Value -cne $identity.Value -or
+                $rules[0].AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or
+                $rules[0].FileSystemRights -ne [Security.AccessControl.FileSystemRights]::FullControl) {
+                throw 'Relay installation configuration lacks an exclusive inherited owner rule.'
+            }
         }
         $security = [Security.AccessControl.FileSecurity]::new()
         if ($ownerState.action -ceq 'Initialize') {
@@ -877,6 +893,18 @@ function Invoke-InstalledRelayMigration {
         }
     }
 
+function Protect-RelayMigrationState {
+    param([Parameter(Mandatory)][string]$ProfileRoot)
+
+    [void](Set-OwnerOnlyDirectory -Path $ProfileRoot)
+    if ($IsWindows) {
+        # Bootstrap can leave the file with an inherited rule. Native atomic
+        # replacement requires a protected file with an explicit owner-only rule.
+        $path = Join-Path $ProfileRoot 'relay-installation.conf'
+        Set-OwnerOnlyFile -Path $path -RequireInheritedOwnerRule
+    }
+}
+
 function Invoke-TransactionalRelayMigration {
         param(
             [Parameter(Mandatory)]
@@ -930,7 +958,7 @@ function Invoke-TransactionalRelayMigration {
         }
         if ($null -eq $ProfileRootProtector) {
             $ProfileRootProtector = {
-                [void](Set-OwnerOnlyDirectory -Path $Paths.profileRoot)
+                Protect-RelayMigrationState -ProfileRoot $Paths.profileRoot
             }
         }
 
