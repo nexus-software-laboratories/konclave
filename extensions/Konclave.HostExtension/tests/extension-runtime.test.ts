@@ -145,6 +145,7 @@ function requestCount(client: LocalServiceClient, operation: string): number {
 }
 
 type EventHandlerMap = {
+  'mcp.oauth_required': (event: unknown) => void;
   'user.message': (event: unknown) => void;
   'assistant.turn_start': (event: unknown) => void;
   'assistant.message': (event: AssistantMessageEvent) => void;
@@ -265,6 +266,85 @@ afterEach(() => {
 });
 
 describe('bootExtension', () => {
+  it('finishes importing before service readiness or hook approval and attaches only once', async () => {
+    const client = stubClient();
+    const session = createSessionMock();
+    let connected = () => {};
+    const connection = new Promise<LocalServiceClient>((resolve) => {
+      connected = () => resolve(client);
+    });
+    let approve = () => {};
+    const permission = new Promise<ExtensionSession>((resolve) => {
+      approve = () => resolve(session.session);
+    });
+    const joinSession = vi.fn((_config: JoinSessionConfig) => permission);
+    const connect = vi.fn(() => connection);
+    vi.resetModules();
+    vi.doMock('@github/copilot-sdk/extension', () => ({ joinSession }));
+    vi.doMock('../src/service/installed.js', () => ({
+      connectInstalledService: connect,
+    }));
+    let imported = false;
+    const loading = import('../src/extension.js').then(() => {
+      imported = true;
+    });
+    try {
+      await vi.waitFor(() => expect(imported).toBe(true));
+      expect(connect).toHaveBeenCalledTimes(1);
+      expect(joinSession).not.toHaveBeenCalled();
+      connected();
+      await vi.waitFor(() => expect(joinSession).toHaveBeenCalledTimes(1));
+      const config = joinSession.mock.calls[0]?.[0];
+      expect(config?.hooks.onPreToolUse).toBeTypeOf('function');
+      expect(config?.onMcpAuthRequest).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(client.request).not.toHaveBeenCalled();
+      approve();
+      await vi.waitFor(() => expect(requestCount(client, 'delivery.claim')).toBe(1));
+      expect(joinSession).toHaveBeenCalledTimes(1);
+    } finally {
+      connected();
+      approve();
+      await loading;
+      session.emit('session.shutdown', { data: {} });
+      vi.doUnmock('@github/copilot-sdk/extension');
+      vi.doUnmock('../src/service/installed.js');
+      vi.resetModules();
+    }
+    expect(client.retire).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a resumed session attached across unrelated OAuth and a failed claim', async () => {
+    const client = stubClient();
+    vi.mocked(client.request).mockRejectedValueOnce(new Error('claim transport unavailable'));
+    const session = createSessionMock();
+    const diagnostics = createDiagnosticsRecorder();
+    const processController = new FakeProcessController();
+    const joinSession = vi.fn(async () => session.session);
+    const controller = await bootExtension({
+      connect: async () => client,
+      diagnostics: diagnostics.diagnostics,
+      joinSession,
+      processController,
+    });
+
+    session.emit('mcp.oauth_required', { data: { serverName: 'unrelated' } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(diagnostics.stderr).toHaveBeenCalledWith(
+      expect.stringContaining('claim transport failed'),
+    );
+    expect(requestCount(client, 'delivery.claim')).toBe(1);
+    session.emit('session.idle', { data: {}, timestamp: '2026-08-16T00:00:00.000Z' });
+    expect(controller?.state.lastIdleAt).toBe('2026-08-16T00:00:00.000Z');
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(requestCount(client, 'delivery.claim')).toBe(2);
+    expect(joinSession).toHaveBeenCalledTimes(1);
+    expect(processController.exitCode).toBeNull();
+    expect(session.disconnect).not.toHaveBeenCalled();
+    controller?.dispose();
+    expect(client.retire).toHaveBeenCalledTimes(1);
+  });
+
   it('fails before connecting when the installed sidecar is absent', async () => {
     await expect(
       connectInstalledService(
@@ -1010,13 +1090,18 @@ describe('bootExtension', () => {
     const diagnostics = createDiagnosticsRecorder();
     const processController = new FakeProcessController();
 
+    const client = stubClient();
+    const joinSession = vi.fn().mockRejectedValue(new Error('join failed'));
     const controller = await bootExtension({
-      connect: async () => stubClient(),
+      connect: async () => client,
       diagnostics: diagnostics.diagnostics,
-      joinSession: vi.fn().mockRejectedValue(new Error('join failed')),
+      joinSession,
       processController,
     });
 
+    expect(joinSession).toHaveBeenCalledTimes(1);
+    expect(client.close).toHaveBeenCalledTimes(1);
+    expect(client.request).not.toHaveBeenCalled();
     expect(controller).toBeNull();
     expect(processController.exitCode).toBe(1);
     expect(diagnostics.stderr).toHaveBeenCalledWith(
