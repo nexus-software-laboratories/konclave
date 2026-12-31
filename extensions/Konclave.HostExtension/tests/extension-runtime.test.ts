@@ -265,6 +265,54 @@ afterEach(() => {
 });
 
 describe('bootExtension', () => {
+  it('finishes importing before service readiness or hook approval and attaches only once', async () => {
+    const client = stubClient();
+    const session = createSessionMock();
+    let connected = () => {};
+    const connection = new Promise<LocalServiceClient>((resolve) => {
+      connected = () => resolve(client);
+    });
+    let approve = () => {};
+    const permission = new Promise<ExtensionSession>((resolve) => {
+      approve = () => resolve(session.session);
+    });
+    const joinSession = vi.fn((_config: JoinSessionConfig) => permission);
+    const connect = vi.fn(() => connection);
+    vi.resetModules();
+    vi.doMock('@github/copilot-sdk/extension', () => ({ joinSession }));
+    vi.doMock('../src/service/installed.js', () => ({
+      connectInstalledService: connect,
+    }));
+    let imported = false;
+    const loading = import('../src/extension.js').then(() => {
+      imported = true;
+    });
+    try {
+      await vi.waitFor(() => expect(imported).toBe(true));
+      expect(connect).toHaveBeenCalledTimes(1);
+      expect(joinSession).not.toHaveBeenCalled();
+      connected();
+      await vi.waitFor(() => expect(joinSession).toHaveBeenCalledTimes(1));
+      const config = joinSession.mock.calls[0]?.[0];
+      expect(config?.hooks.onPreToolUse).toBeTypeOf('function');
+      expect(config?.onMcpAuthRequest).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(client.request).not.toHaveBeenCalled();
+      approve();
+      await vi.waitFor(() => expect(requestCount(client, 'delivery.claim')).toBe(1));
+      expect(joinSession).toHaveBeenCalledTimes(1);
+    } finally {
+      connected();
+      approve();
+      await loading;
+      session.emit('session.shutdown', { data: {} });
+      vi.doUnmock('@github/copilot-sdk/extension');
+      vi.doUnmock('../src/service/installed.js');
+      vi.resetModules();
+    }
+    expect(client.retire).toHaveBeenCalledTimes(1);
+  });
+
   it('fails before connecting when the installed sidecar is absent', async () => {
     await expect(
       connectInstalledService(
@@ -1010,13 +1058,18 @@ describe('bootExtension', () => {
     const diagnostics = createDiagnosticsRecorder();
     const processController = new FakeProcessController();
 
+    const client = stubClient();
+    const joinSession = vi.fn().mockRejectedValue(new Error('join failed'));
     const controller = await bootExtension({
-      connect: async () => stubClient(),
+      connect: async () => client,
       diagnostics: diagnostics.diagnostics,
-      joinSession: vi.fn().mockRejectedValue(new Error('join failed')),
+      joinSession,
       processController,
     });
 
+    expect(joinSession).toHaveBeenCalledTimes(1);
+    expect(client.close).toHaveBeenCalledTimes(1);
+    expect(client.request).not.toHaveBeenCalled();
     expect(controller).toBeNull();
     expect(processController.exitCode).toBe(1);
     expect(diagnostics.stderr).toHaveBeenCalledWith(
