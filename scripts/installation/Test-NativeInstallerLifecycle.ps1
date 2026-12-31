@@ -5,13 +5,21 @@ param(
     [string]$Repository = 'nexus-software-laboratories/konclave',
     [string]$BaselineTag = 'v0.1.0',
     [string]$CandidateTag = 'v0.1.27',
-    [switch]$UseCandidateInstaller
+    [switch]$UseCandidateInstaller,
+    [switch]$RelayCutoverOnly
 )
 
 $ErrorActionPreference = 'Stop'
 
 if (-not $IsWindows) {
     throw 'Native installer lifecycle acceptance requires Windows.'
+}
+if ($RelayCutoverOnly -and (
+    $UseCandidateInstaller -or $env:GITHUB_ACTIONS -cne 'true' -or
+    $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+    @(Get-ScheduledTask | Where-Object TaskName -CEQ 'KonclaveLocalService').Count -ne 0
+)) {
+    throw 'Cutover acceptance requires a clean GitHub-hosted Windows runner and the source installer.'
 }
 $baselineMatch = [regex]::Match($BaselineTag, '^v([0-9]+\.[0-9]+\.[0-9]+)$')
 $candidateMatch = [regex]::Match($CandidateTag, '^v([0-9]+\.[0-9]+\.[0-9]+)$')
@@ -131,6 +139,39 @@ function Wait-RelayHealth {
     throw 'Relay did not become healthy.'
 }
 
+function Start-FixtureRelay {
+    param([int]$Port, [string]$StateDirectory)
+
+    $process = Start-Process `
+        -FilePath (Join-Path $bootstrapRelay 'bin' 'KonclaveCommunityRelay.exe') `
+        -Environment @{
+            SERVICE_HTTP_ADDRESS = "127.0.0.1:$Port"
+            SERVICE_HEALTH_ADDRESS = "127.0.0.1:$Port"
+            KONCLAVE_RELAY_ACCESS_FILE = $accessDocument
+            KONCLAVE_RELAY_DATABASE_PATH = Join-Path $StateDirectory 'relay.sqlite'
+        } `
+        -WindowStyle Hidden `
+        -RedirectStandardOutput (Join-Path $StateDirectory 'relay.log') `
+        -RedirectStandardError (Join-Path $StateDirectory 'relay.error.log') `
+        -PassThru
+    try {
+        Wait-RelayHealth -Endpoint "http://127.0.0.1:$Port"
+        if ($process.HasExited) { throw 'Fixture relay exited during startup.' }
+        return $process
+    }
+    catch {
+        Stop-FixtureRelay $process
+        throw
+    }
+}
+
+function Stop-FixtureRelay($Process) {
+    if ($null -ne $Process -and -not $Process.HasExited) {
+        Stop-Process -Id $Process.Id
+        $Process.WaitForExit()
+    }
+}
+
 function Get-FileHashAfterRelease {
     param(
         [string]$Path
@@ -245,9 +286,11 @@ $previousLocalAppData = $env:LOCALAPPDATA
 $env:COPILOT_HOME = $copilotHome
 $env:LOCALAPPDATA = $localAppData
 try {
-    Receive-ReleaseAssets -Tag $BaselineTag -Destination $baselineRelease
+    if (-not $RelayCutoverOnly) {
+        Receive-ReleaseAssets -Tag $BaselineTag -Destination $baselineRelease
+        & (Join-Path $baselineRelease 'Verify-Release.ps1') -Directory $baselineRelease
+    }
     Receive-ReleaseAssets -Tag $CandidateTag -Destination $candidateRelease
-    & (Join-Path $baselineRelease 'Verify-Release.ps1') -Directory $baselineRelease
     & (Join-Path $candidateRelease 'Verify-Release.ps1') -Directory $candidateRelease
     foreach ($name in @(
         'Install-Konclave.ps1',
@@ -308,34 +351,7 @@ try {
         $profileRoot
     ))
 
-    $relayLog = Join-Path $relayState 'relay.log'
-    $previousEnvironment = @{
-        SERVICE_HTTP_ADDRESS = $env:SERVICE_HTTP_ADDRESS
-        SERVICE_HEALTH_ADDRESS = $env:SERVICE_HEALTH_ADDRESS
-        KONCLAVE_RELAY_ACCESS_FILE = $env:KONCLAVE_RELAY_ACCESS_FILE
-        KONCLAVE_RELAY_DATABASE_PATH = $env:KONCLAVE_RELAY_DATABASE_PATH
-    }
-    $env:SERVICE_HTTP_ADDRESS = "127.0.0.1:$port"
-    $env:SERVICE_HEALTH_ADDRESS = "127.0.0.1:$port"
-    $env:KONCLAVE_RELAY_ACCESS_FILE = $accessDocument
-    $env:KONCLAVE_RELAY_DATABASE_PATH = Join-Path $relayState 'relay.sqlite'
-    try {
-        $relayProcess = Start-Process `
-            -FilePath (Join-Path $bootstrapRelay 'bin' 'KonclaveCommunityRelay.exe') `
-            -RedirectStandardOutput $relayLog `
-            -RedirectStandardError (Join-Path $relayState 'relay.error.log') `
-            -PassThru
-    }
-    finally {
-        foreach ($entry in $previousEnvironment.GetEnumerator()) {
-            [Environment]::SetEnvironmentVariable(
-                $entry.Key,
-                $entry.Value,
-                [EnvironmentVariableTarget]::Process
-            )
-        }
-    }
-    Wait-RelayHealth -Endpoint $endpoint
+    $relayProcess = Start-FixtureRelay $port $relayState
 
     $installerRoot = if ($UseCandidateInstaller) {
         $candidateRelease
@@ -355,12 +371,31 @@ try {
     }
     $installArguments = @{
         Action = 'Install'
-        ReleaseDirectory = $baselineRelease
+        ReleaseDirectory = if ($RelayCutoverOnly) { $candidateRelease } else { $baselineRelease }
         DataRoot = $dataRoot
         RelayEndpoint = $endpoint
         AuthorizationPolicy = 'account-trusted'
     }
     $installed = Invoke-Installer -Installer $installer -Arguments $installArguments
+    if ($RelayCutoverOnly) {
+        Assert-InstallerAction $installed Install $candidateVersion
+        $managerInstallRoot = [string]$installed.installRoot
+        . (Join-Path $currentInstallerRoot 'InstallationRuntime.Functions.ps1')
+        . (Join-Path $PSScriptRoot 'InstalledRelayCutover.Functions.ps1')
+        Test-InstalledRelayCutover `
+            -Installer $installer `
+            -DataRoot $dataRoot `
+            -InstallRoot $managerInstallRoot `
+            -Version $candidateVersion `
+            -SourceEndpoint $endpoint `
+            -SourceState $relayState `
+            -SourceRelay $relayProcess
+        $uninstalled = Invoke-Installer $installer @{ Action = 'Uninstall'; DataRoot = $dataRoot }
+        Assert-InstallerAction $uninstalled Uninstalled $candidateVersion
+        $managerInstallRoot = $null
+        Write-Output 'Installed relay migration, abort, restart, delivery and exact retry passed.'
+        return
+    }
     Assert-InstallerAction -Result $installed -Action Install -Version $baselineVersion
     Write-Output 'lifecycle: baseline installed'
     $managerInstallRoot = [string]$installed.installRoot
@@ -651,10 +686,7 @@ finally {
                 -ConfigPath $managerConfig
         }
     }
-    if ($null -ne $relayProcess -and -not $relayProcess.HasExited) {
-        Stop-Process -Id $relayProcess.Id
-        $relayProcess.WaitForExit()
-    }
+    Stop-FixtureRelay $relayProcess
     for ($attempt = 0; $attempt -lt 20; $attempt++) {
         if (-not (Test-Path -LiteralPath $root)) {
             break

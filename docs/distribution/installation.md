@@ -234,11 +234,19 @@ profiles return to the source but before journal removal, repeating abort comple
 that exact recovery; repeating apply instead resumes the deterministic destination
 requests.
 
-The migration preserves profile identity, MLS conversations, and relay principals.
-It does not copy opaque envelopes or cursors stored by the source relay. Coordinate
-the cutover for every participating device and explicitly sync before migration when
-pending delivery matters. Do not stop or delete the source relay until all devices
-are healthy on the destination.
+After finalization, repeating the same command verifies that every configured
+profile already targets that endpoint, restarts the service and checks health.
+The installer reports `RelayMigrationUnchanged` with zero migrated profiles.
+There is no pending journal to abort if this health check fails.
+
+The migration preserves local profile identity, MLS conversations and relay
+principals. **It does not transfer relay history.** An empty destination starts
+new route cursors and epochs; enrolling existing principals alone cannot continue
+an existing conversation there. Before cutover, sync every participating device,
+pause writes and arrange for the destination to retain the corresponding opaque
+route history, cursors and epochs. Keep the source available until all devices
+are healthy and verify delivery in an existing conversation. Installer health
+alone does not prove that delivery works.
 
 Installing the active version again verifies and repairs supervision idempotently.
 `Install` with another version fails explicitly and directs the operator to
