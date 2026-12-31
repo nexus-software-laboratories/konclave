@@ -105,9 +105,11 @@ impl Installation {
         .unwrap();
         for index in 0..count {
             let profile = format!("session-load-{index:02}");
+            let mut key = Zeroizing::new([0_u8; 32]);
+            KonclaveCryptographicCore::fill_random(key.as_mut()).unwrap();
             create_or_verify_owner_protected_file(
                 &key_root.join(format!("{profile}.key")),
-                &[index.saturating_add(1); 32],
+                key.as_slice(),
             )
             .unwrap();
         }
@@ -231,7 +233,10 @@ pub async fn await_text(client: &mut LocalServiceClientStream, expected: &str) -
             let events = claim(client, 1, 1000).await;
             for event in events {
                 if event["payload"]["kind"] == "application_text" {
-                    assert_eq!(event["payload"]["text"], expected);
+                    assert!(
+                        event["payload"]["text"] == expected,
+                        "unexpected delivery text"
+                    );
                     return event;
                 }
                 finish_delivery_event(client, &event).await;
