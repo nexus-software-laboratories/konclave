@@ -145,6 +145,7 @@ function requestCount(client: LocalServiceClient, operation: string): number {
 }
 
 type EventHandlerMap = {
+  'mcp.oauth_required': (event: unknown) => void;
   'user.message': (event: unknown) => void;
   'assistant.turn_start': (event: unknown) => void;
   'assistant.message': (event: AssistantMessageEvent) => void;
@@ -310,6 +311,37 @@ describe('bootExtension', () => {
       vi.doUnmock('../src/service/installed.js');
       vi.resetModules();
     }
+    expect(client.retire).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a resumed session attached across unrelated OAuth and a failed claim', async () => {
+    const client = stubClient();
+    vi.mocked(client.request).mockRejectedValueOnce(new Error('claim transport unavailable'));
+    const session = createSessionMock();
+    const diagnostics = createDiagnosticsRecorder();
+    const processController = new FakeProcessController();
+    const joinSession = vi.fn(async () => session.session);
+    const controller = await bootExtension({
+      connect: async () => client,
+      diagnostics: diagnostics.diagnostics,
+      joinSession,
+      processController,
+    });
+
+    session.emit('mcp.oauth_required', { data: { serverName: 'unrelated' } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(diagnostics.stderr).toHaveBeenCalledWith(
+      expect.stringContaining('claim transport failed'),
+    );
+    expect(requestCount(client, 'delivery.claim')).toBe(1);
+    session.emit('session.idle', { data: {}, timestamp: '2026-08-16T00:00:00.000Z' });
+    expect(controller?.state.lastIdleAt).toBe('2026-08-16T00:00:00.000Z');
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(requestCount(client, 'delivery.claim')).toBe(2);
+    expect(joinSession).toHaveBeenCalledTimes(1);
+    expect(processController.exitCode).toBeNull();
+    expect(session.disconnect).not.toHaveBeenCalled();
+    controller?.dispose();
     expect(client.retire).toHaveBeenCalledTimes(1);
   });
 
