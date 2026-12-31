@@ -202,11 +202,16 @@ function Set-OwnerOnlyDirectory {
 function Set-OwnerOnlyFile {
     param(
         [Parameter(Mandatory)]
-        [string]$Path
+        [string]$Path,
+
+        [switch]$RelayBootstrap
     )
 
-    [void](Assert-SafeInstallationItem -Path $Path -Kind File)
+    $file = Assert-SafeInstallationItem -Path $Path -Kind File
     if ($IsWindows) {
+        if ($RelayBootstrap -and $file.LinkType) {
+            throw 'Relay installation configuration cannot be linked.'
+        }
         $windowsIdentity = [Security.Principal.WindowsIdentity]::GetCurrent()
         $identity = $windowsIdentity.User
         if ($null -eq $identity) {
@@ -225,6 +230,26 @@ function Set-OwnerOnlyFile {
             -Identity $identity `
             -Kind File) {
             return
+        }
+        if ($RelayBootstrap) {
+            $rules = @($ownerState.acl.GetAccessRules(
+                $true, $true, [Security.Principal.SecurityIdentifier]
+            ))
+            # A bootstrap file moved from a temporary name can retain explicit
+            # SYSTEM, Administrators and current-user rules in addition to inheritance.
+            $explicit = @($rules | Where-Object { -not $_.IsInherited })
+            $inherited = @($rules | Where-Object IsInherited)
+            $unexpected = @($rules | Where-Object {
+                $_.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or
+                $_.FileSystemRights -ne [Security.AccessControl.FileSystemRights]::FullControl
+            })
+            if ($ownerState.acl.AreAccessRulesProtected -or $unexpected.Count -ne 0 -or
+                $inherited.Count -ne 1 -or $inherited[0].IdentityReference.Value -cne $identity.Value -or
+                ($explicit.Count -gt 0 -and @(Compare-Object `
+                    -ReferenceObject @($identity.Value, 'S-1-5-18', 'S-1-5-32-544') `
+                    -DifferenceObject @($explicit.IdentityReference.Value)).Count -ne 0)) {
+                throw 'Relay installation configuration has unexpected bootstrap access rules.'
+            }
         }
         $security = [Security.AccessControl.FileSecurity]::new()
         if ($ownerState.action -ceq 'Initialize') {
@@ -877,6 +902,18 @@ function Invoke-InstalledRelayMigration {
         }
     }
 
+function Protect-RelayMigrationState {
+    param([Parameter(Mandatory)][string]$ProfileRoot)
+
+    [void](Set-OwnerOnlyDirectory -Path $ProfileRoot)
+    if ($IsWindows) {
+        # Bootstrap can leave the file with an inherited rule. Native atomic
+        # replacement requires a protected file with an explicit owner-only rule.
+        $path = Join-Path $ProfileRoot 'relay-installation.conf'
+        Set-OwnerOnlyFile -Path $path -RelayBootstrap
+    }
+}
+
 function Invoke-TransactionalRelayMigration {
         param(
             [Parameter(Mandatory)]
@@ -930,7 +967,7 @@ function Invoke-TransactionalRelayMigration {
         }
         if ($null -eq $ProfileRootProtector) {
             $ProfileRootProtector = {
-                [void](Set-OwnerOnlyDirectory -Path $Paths.profileRoot)
+                Protect-RelayMigrationState -ProfileRoot $Paths.profileRoot
             }
         }
 
@@ -960,6 +997,12 @@ function Invoke-TransactionalRelayMigration {
                 )`nRecovery: $($_.Exception.Message)"
             }
             throw $migrationError
+        }
+        if ($migration.action -ceq 'RelayMigrationUnchanged') {
+            # An already committed cutover has no journal to finalize or abort.
+            [void](& $ServiceInvoker 'Start')
+            [void](& $HealthVerifier)
+            return $migration
         }
         try {
             [void](& $ServiceInvoker 'Start')
