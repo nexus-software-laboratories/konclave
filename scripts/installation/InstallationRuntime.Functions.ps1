@@ -961,6 +961,12 @@ function Invoke-TransactionalRelayMigration {
             }
             throw $migrationError
         }
+        if ($migration.action -ceq 'RelayMigrationUnchanged') {
+            # An already committed cutover has no journal to finalize or abort.
+            [void](& $ServiceInvoker 'Start')
+            [void](& $HealthVerifier)
+            return $migration
+        }
         try {
             [void](& $ServiceInvoker 'Start')
             [void](& $HealthVerifier)

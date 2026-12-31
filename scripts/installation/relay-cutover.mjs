@@ -1,0 +1,150 @@
+import { createHash } from 'node:crypto';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as delay } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
+
+const [phase, installation, data, source, destination, count] = process.argv.slice(2);
+const profileCount = Number(count);
+let stage = 'setup';
+
+function check(condition) {
+  if (!condition) throw new Error('cutover assertion failed');
+}
+
+function principals(directory) {
+  const db = new DatabaseSync(join(directory, 'relay.sqlite'), { readOnly: true });
+  try {
+    const rows = db
+      .prepare(
+        'SELECT hex(principal_id) AS id FROM relay_dynamic_principal WHERE status = 1 ORDER BY id',
+      )
+      .all();
+    check(rows.length === profileCount);
+    return rows.map((row) => row.id);
+  } finally {
+    db.close();
+  }
+}
+
+function provisionRoutes() {
+  // Only the test relay's opaque data is transferred. Its independent enrollment
+  // records must survive abort and exact registration retry unchanged.
+  const db = new DatabaseSync(join(destination, 'relay.sqlite'));
+  try {
+    db.prepare('ATTACH DATABASE ? AS origin').run(join(source, 'relay.sqlite'));
+    db.exec('BEGIN');
+    check(db.prepare('SELECT count(*) AS n FROM main.relay_route').get().n === 0);
+    db.exec(`
+      INSERT INTO main.relay_route SELECT * FROM origin.relay_route;
+      INSERT INTO main.relay_envelope SELECT * FROM origin.relay_envelope;
+      INSERT INTO main.relay_acknowledgment SELECT * FROM origin.relay_acknowledgment;
+      COMMIT;
+    `);
+  } finally {
+    db.close();
+  }
+}
+
+async function pair(alice, bob, expectedDevice) {
+  const { conversation_id } = await alice.request('create_conversation', {});
+  const { invitation, routing_id, issuer_public_key, peer_bindings } = await alice.request(
+    'create_invitation',
+    {
+      conversation_id,
+      expected_device_id: expectedDevice,
+      role: 'member',
+    },
+  );
+  const { join_proof } = await bob.request('create_join_proof', {
+    invitation,
+    routing_id,
+    issuer_public_key,
+    peer_bindings,
+  });
+  const { welcome, cursor } = await alice.request('add_member', { conversation_id, join_proof });
+  await bob.request('accept_welcome', { conversation_id, welcome, cursor });
+  await alice.request('sync_messages', { conversation_id });
+}
+
+async function exercise() {
+  check(process.env.RUNNER_ENVIRONMENT === 'github-hosted' && process.platform === 'win32');
+  check(Number.isInteger(profileCount) && profileCount > 16 && profileCount <= 64);
+  if (phase === 'provision-routes') {
+    stage = 'principals';
+    check(JSON.stringify(principals(source)) === JSON.stringify(principals(destination)));
+    stage = 'routes';
+    provisionRoutes();
+    return 'provisioned';
+  }
+  check(['prepare', 'restored', 'destination'].includes(phase));
+  const moduleDir = join(installation, 'share', 'konclave', 'client');
+  const { connectInstalledService } = await import(pathToFileURL(join(moduleDir, 'client.mjs')));
+  const environment = {
+    KONCLAVE_SERVICE_CONFIG_FILE: join(data, 'service', 'konclave.service.json'),
+  };
+  const clients = [];
+  const devices = [];
+  try {
+    stage = 'profiles';
+    for (let i = 0; i < profileCount; i++) {
+      // Initial enrollment is not a migration and has its own 16-per-second limit.
+      if (phase === 'prepare' && i > 0 && i % 16 === 0) await delay(1000);
+      const profile = `session-${i.toString(16).padStart(24, '0')}`;
+      const client = await connectInstalledService(environment, moduleDir, profile);
+      clients.push(client);
+      const { device_id } = await client.request('get_identity', {});
+      check(/^[a-f0-9]{64}$/.test(device_id));
+      devices.push(device_id);
+    }
+    check(new Set(devices).size === profileCount);
+    const [alice, bob] = clients;
+    stage = 'conversation';
+    if (phase === 'prepare') await pair(alice, bob, devices[1]);
+    const { conversation_ids } = await alice.request('list_conversations', {});
+    check(conversation_ids.length === 1);
+    const [conversation_id] = conversation_ids;
+    const messages = ['before relay cutover', 'after relay cutover'];
+    if (phase !== 'restored') {
+      stage = 'send';
+      const index = phase === 'prepare' ? 0 : 1;
+      await alice.request('send_message', {
+        conversation_id,
+        message_id: `0${index + 1}`.repeat(16),
+        text: messages[index],
+      });
+    }
+    stage = 'history';
+    for (const client of [alice, bob]) {
+      await client.request('sync_messages', { conversation_id });
+      const history = await client.request('read_messages', { conversation_id, limit: 10 });
+      check(history.messages.length === (phase === 'destination' ? 2 : 1));
+      for (const [index, text] of messages.slice(0, history.messages.length).entries()) {
+        check(
+          history.messages.filter(
+            (message) =>
+              message.text === text &&
+              message.sender_device_id === devices[0] &&
+              message.message_id === `0${index + 1}`.repeat(16),
+          ).length === 1,
+        );
+      }
+    }
+    stage = 'principals';
+    return JSON.stringify([
+      devices,
+      conversation_id,
+      principals(phase === 'destination' ? destination : source),
+    ]);
+  } finally {
+    await Promise.all(clients.map((client) => client.retire()));
+  }
+}
+
+try {
+  const evidence = await exercise();
+  process.stdout.write(createHash('sha256').update(evidence).digest('hex'));
+} catch {
+  process.stderr.write(`cutover-failed:${stage}\n`);
+  process.exitCode = 1;
+}

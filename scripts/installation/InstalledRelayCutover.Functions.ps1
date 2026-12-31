@@ -1,0 +1,108 @@
+#Requires -Version 7.4
+
+function Test-InstalledRelayCutover {
+    param(
+        [string]$Installer,
+        [string]$DataRoot,
+        [string]$InstallRoot,
+        [string]$Version,
+        [string]$SourceEndpoint,
+        [string]$SourceState,
+        [Diagnostics.Process]$SourceRelay
+    )
+
+    $paths = Get-InstallationPaths -DataRoot $dataRoot
+    $journal = Join-Path $paths.profileRoot 'relay-endpoint-migration.sqlite3'
+    $destinationState = Join-Path (Split-Path $SourceState) 'destination'
+    [void](New-Item -ItemType Directory -Path $destinationState)
+    $destinationPort = Get-FreePort
+    $destination = "http://127.0.0.1:$destinationPort"
+    $migration = @{
+        InstallRoot = $InstallRoot
+        ConfigPath = $paths.serviceConfigPath
+        RelayEndpoint = $destination
+    }
+    $service = @{
+        InstallRoot = $InstallRoot
+        ConfigPath = $paths.serviceConfigPath
+    }
+    $cutover = @{
+        Action = 'MigrateRelay'
+        DataRoot = $DataRoot
+        RelayEndpoint = $destination
+    }
+    $count = 17
+    function Invoke-Probe([string]$Phase) {
+        $result = & node --disable-warning=ExperimentalWarning `
+            (Join-Path $PSScriptRoot 'relay-cutover.mjs') `
+            $Phase $InstallRoot $DataRoot $SourceState $destinationState $count 2>&1
+        if ($LASTEXITCODE -ne 0 -or $result -isnot [string] -or $result -cnotmatch '^[0-9a-f]{64}$') {
+            if ("$result" -cmatch '^cutover-failed:(setup|profiles|conversation|send|history|principals|routes)$') {
+                throw "Installed relay probe failed during $Phase ($($Matches[1]))."
+            }
+            throw "Installed relay probe failed during $Phase."
+        }
+        return $result
+    }
+    function Assert-ActiveEndpoint([string]$Expected) {
+        $config = Get-Content -LiteralPath (Join-Path $paths.profileRoot 'relay-installation.conf')
+        $expectedLine = "relay_endpoint=$(([uri]$Expected).AbsoluteUri)"
+        if ($expectedLine -cnotin $config -or (Test-Path -LiteralPath $journal)) {
+            throw 'Relay installation or journal did not reach the expected terminal state.'
+        }
+        $status = Invoke-Installer $Installer @{ Action = 'Status'; DataRoot = $DataRoot }
+        Assert-InstallerAction $status Healthy $Version
+    }
+
+    $before = Invoke-Probe 'prepare'
+    $target = Start-FixtureRelay $destinationPort $destinationState
+    try {
+        [void](Invoke-ServiceManager @service -Action Stop)
+        [void](Set-OwnerOnlyDirectory -Path $paths.profileRoot)
+        $pending = Invoke-InstalledRelayMigration @migration
+        if ($pending.action -cne 'RelayMigrationPendingHealth' -or
+            $pending.migratedProfiles -ne $count -or !(Test-Path -LiteralPath $journal)) {
+            throw 'Expected all profiles committed with a pending health journal.'
+        }
+        $abort = Invoke-InstalledRelayMigration @migration -Abort
+        if ($abort.action -cne 'RelayMigrationAborted' -or $abort.migratedProfiles -ne $count) {
+            throw 'Pending cutover did not restore every source profile.'
+        }
+        [void](Invoke-ServiceManager @service -Action Start)
+        [void](Wait-InstalledRuntimeHealth -InstallRoot $InstallRoot -Paths $paths)
+        Assert-ActiveEndpoint $SourceEndpoint
+        if ((Invoke-Probe 'restored') -cne $before) {
+            throw 'Restored identities or conversation changed.'
+        }
+        Write-Output 'Installed pre-finalization rollback preserved source profiles and history.'
+
+        # The installer migrates clients, not relay data. Preserve the opaque route
+        # history separately while the fixture has no writers.
+        [void](Invoke-ServiceManager @service -Action Stop)
+        Stop-FixtureRelay $target
+        [void](Invoke-Probe 'provision-routes')
+        $target = Start-FixtureRelay $destinationPort $destinationState
+        [void](Invoke-ServiceManager @service -Action Start)
+        [void](Wait-InstalledRuntimeHealth -InstallRoot $InstallRoot -Paths $paths)
+        $result = Invoke-Installer $Installer $cutover
+        Assert-InstallerAction $result RelayMigrated $Version
+        if ($result.totalProfiles -ne $count -or $result.migratedProfiles -ne $count) {
+            throw 'Cutover did not migrate every enrolled profile.'
+        }
+        Assert-ActiveEndpoint $destination
+        Stop-FixtureRelay $SourceRelay
+        $repeat = Invoke-Installer $Installer $cutover
+        Assert-InstallerAction $repeat RelayMigrationUnchanged $Version
+        if ($repeat.migratedProfiles -ne 0 -or $repeat.unchangedProfiles -ne $count) {
+            throw 'Repeated cutover changed a migrated profile.'
+        }
+        Assert-ActiveEndpoint $destination
+        if ((Invoke-Probe 'destination') -cne $before) {
+            throw 'Destination identities or conversation changed.'
+        }
+        Write-Output 'Destination restart preserved 17 identities, principals and the live conversation.'
+    }
+    finally {
+        Stop-FixtureRelay $target
+    }
+}

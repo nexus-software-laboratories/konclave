@@ -13,7 +13,8 @@ $paths = [pscustomobject]@{
 
 function Invoke-TestRelayMigration {
     param(
-        [string]$Failure
+        [string]$Failure,
+        [switch]$AlreadyActive
     )
 
     $events = [Collections.Generic.List[string]]::new()
@@ -26,15 +27,23 @@ function Invoke-TestRelayMigration {
         }
         [pscustomobject]@{
             action = switch ($Mode) {
+                'Apply' {
+                    if ($AlreadyActive) { 'RelayMigrationUnchanged' }
+                    else { 'RelayMigrationPendingHealth' }
+                }
                 'Abort' { 'RelayMigrationAborted' }
                 'Finalize' { 'RelayMigrated' }
-                default { 'RelayMigrationPendingHealth' }
+                default { throw 'Unexpected migration mode.' }
             }
-            sourceEndpoint = 'http://127.0.0.1:43180/'
+            sourceEndpoint = if ($AlreadyActive) {
+                'https://relay.example.com/'
+            } else {
+                'http://127.0.0.1:43180/'
+            }
             destinationEndpoint = 'https://relay.example.com/'
             totalProfiles = 2
-            migratedProfiles = 2
-            unchangedProfiles = 0
+            migratedProfiles = if ($AlreadyActive) { 0 } else { 2 }
+            unchangedProfiles = if ($AlreadyActive) { 2 } else { 0 }
         }
     }.GetNewClosure()
     $service = {
@@ -88,6 +97,24 @@ if (
     $null -ne $success.error
 ) {
     throw 'Successful relay migration orchestration is invalid.'
+}
+
+$repeat = Invoke-TestRelayMigration -AlreadyActive
+if (
+    ($repeat.events -join '|') -cne 'service:Stop|protect|migration:Apply|service:Start|health' -or
+    [string]$repeat.result.action -cne 'RelayMigrationUnchanged' -or
+    [int]$repeat.result.unchangedProfiles -ne 2 -or
+    $null -ne $repeat.error
+) {
+    throw 'An exact repeat must verify health without finalizing a nonexistent journal.'
+}
+
+$repeatFailure = Invoke-TestRelayMigration -AlreadyActive -Failure 'health'
+if (
+    ($repeatFailure.events -join '|') -cne 'service:Stop|protect|migration:Apply|service:Start|health' -or
+    $repeatFailure.error.Exception.Message -cne 'synthetic health failure'
+) {
+    throw 'A failed repeat health check must not attempt to roll back a completed migration.'
 }
 
 $applyFailure = Invoke-TestRelayMigration -Failure 'migration:Apply'
