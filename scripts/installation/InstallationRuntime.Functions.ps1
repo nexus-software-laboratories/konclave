@@ -239,7 +239,16 @@ function Set-OwnerOnlyFile {
                 $rules[0].IdentityReference.Value -cne $identity.Value -or
                 $rules[0].AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or
                 $rules[0].FileSystemRights -ne [Security.AccessControl.FileSystemRights]::FullControl) {
-                throw 'Relay installation configuration lacks an exclusive inherited owner rule.'
+                $shape = foreach ($rule in $rules) {
+                    $principal = switch ($rule.IdentityReference.Value) {
+                        $identity.Value { 'user' }
+                        'S-1-5-18' { 'system' }
+                        'S-1-5-32-544' { 'administrators' }
+                        default { 'other' }
+                    }
+                    "$principal/$($rule.IsInherited)/$($rule.AccessControlType)/$($rule.FileSystemRights)"
+                }
+                throw "Relay installation configuration lacks an exclusive inherited owner rule. $($ownerState.action) $($ownerState.acl.AreAccessRulesProtected) $($shape -join ';')"
             }
         }
         $security = [Security.AccessControl.FileSecurity]::new()
