@@ -2,8 +2,8 @@ use KonclaveSecretStorage::ensure_owner_protected_directory;
 use rusqlite::Connection;
 
 use super::{
-    Event, Journal, JournalError, Phase, Recovery, Release, SnapshotError,
-    create_database_snapshot, recovery, transition,
+    Event, Journal, JournalError, Phase, Recovery, Release, RestoreError, SnapshotError,
+    create_database_snapshot, recovery, restore_database_snapshot, transition,
 };
 
 fn release(version: &str) -> Release<'_> {
@@ -314,6 +314,165 @@ fn snapshot_does_not_replace_output_after_sqlite_failure() {
         create_database_snapshot(&mut source, &directory),
         Err(SnapshotError::DestinationExists)
     ));
+}
+
+#[test]
+fn restore_is_repeatable_only_during_journaled_pre_activation_recovery() {
+    let root = tempfile::tempdir().unwrap();
+    let journal_directory = root.path().join("journal");
+    let snapshot_directory = root.path().join("snapshot");
+    ensure_owner_protected_directory(&journal_directory).unwrap();
+    ensure_owner_protected_directory(&snapshot_directory).unwrap();
+    let mut journal =
+        Journal::create(&journal_directory, release("0.1.28"), release("0.1.29")).unwrap();
+    let mut destination = Connection::open(root.path().join("profile.sqlite")).unwrap();
+    destination
+        .execute_batch(
+            "PRAGMA journal_mode = WAL;
+             CREATE TABLE messages (body TEXT NOT NULL);
+             INSERT INTO messages (rowid, body) VALUES (42, 'original');",
+        )
+        .unwrap();
+    create_database_snapshot(&mut destination, &snapshot_directory).unwrap();
+    let mut snapshot = Connection::open(snapshot_directory.join("snapshot.sqlite3")).unwrap();
+    assert!(matches!(
+        restore_database_snapshot(&mut journal, &mut snapshot, &mut destination),
+        Err(RestoreError::InvalidPhase)
+    ));
+
+    for event in [
+        Event::ServiceStopped,
+        Event::SnapshotVerified,
+        Event::StartMigration,
+    ] {
+        journal.advance(event).unwrap();
+    }
+    destination
+        .execute_batch("UPDATE messages SET body = 'migrated';")
+        .unwrap();
+    journal.advance(Event::StartRestore).unwrap();
+    for _ in 0..2 {
+        restore_database_snapshot(&mut journal, &mut snapshot, &mut destination).unwrap();
+        let row: (i64, String) = destination
+            .query_row("SELECT rowid, body FROM messages", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(row, (42, "original".to_owned()));
+    }
+    journal.advance(Event::RestoreVerified).unwrap();
+    assert!(matches!(
+        restore_database_snapshot(&mut journal, &mut snapshot, &mut destination),
+        Err(RestoreError::InvalidPhase)
+    ));
+}
+
+#[test]
+fn restore_refuses_activation_invalid_snapshots_and_open_transactions() {
+    let root = tempfile::tempdir().unwrap();
+    let restoring_directory = root.path().join("restoring");
+    let activating_directory = root.path().join("activating");
+    ensure_owner_protected_directory(&restoring_directory).unwrap();
+    ensure_owner_protected_directory(&activating_directory).unwrap();
+    let mut restoring =
+        Journal::create(&restoring_directory, release("0.1.28"), release("0.1.29")).unwrap();
+    let mut activating =
+        Journal::create(&activating_directory, release("0.1.28"), release("0.1.29")).unwrap();
+    for event in [
+        Event::ServiceStopped,
+        Event::SnapshotVerified,
+        Event::StartMigration,
+    ] {
+        restoring.advance(event).unwrap();
+        activating.advance(event).unwrap();
+    }
+    restoring.advance(Event::StartRestore).unwrap();
+    activating.advance(Event::MigrationVerified).unwrap();
+    activating.advance(Event::StartActivation).unwrap();
+    let mut destination = Connection::open_in_memory().unwrap();
+    destination
+        .execute_batch("CREATE TABLE state (value INTEGER); INSERT INTO state VALUES (1);")
+        .unwrap();
+    let mut snapshot = Connection::open_in_memory().unwrap();
+    snapshot
+        .execute_batch("CREATE TABLE state (value INTEGER); INSERT INTO state VALUES (2);")
+        .unwrap();
+    assert!(matches!(
+        restore_database_snapshot(&mut activating, &mut snapshot, &mut destination),
+        Err(RestoreError::InvalidPhase)
+    ));
+    snapshot.execute_batch("BEGIN;").unwrap();
+    assert!(matches!(
+        restore_database_snapshot(&mut restoring, &mut snapshot, &mut destination),
+        Err(RestoreError::SourceTransaction)
+    ));
+    snapshot.execute_batch("ROLLBACK;").unwrap();
+    destination.execute_batch("BEGIN;").unwrap();
+    assert!(matches!(
+        restore_database_snapshot(&mut restoring, &mut snapshot, &mut destination),
+        Err(RestoreError::DestinationTransaction)
+    ));
+    destination.execute_batch("ROLLBACK;").unwrap();
+    let invalid_path = root.path().join("invalid.sqlite");
+    std::fs::write(&invalid_path, b"not a database").unwrap();
+    let mut invalid = Connection::open(invalid_path).unwrap();
+    assert!(matches!(
+        restore_database_snapshot(&mut restoring, &mut invalid, &mut destination),
+        Err(RestoreError::InvalidSnapshot)
+    ));
+    assert_eq!(
+        destination
+            .query_row("SELECT value FROM state", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+}
+
+#[test]
+fn restore_reports_destination_lock_without_overwriting_state() {
+    let root = tempfile::tempdir().unwrap();
+    let journal_directory = root.path().join("journal");
+    ensure_owner_protected_directory(&journal_directory).unwrap();
+    let mut journal =
+        Journal::create(&journal_directory, release("0.1.28"), release("0.1.29")).unwrap();
+    for event in [
+        Event::ServiceStopped,
+        Event::SnapshotVerified,
+        Event::StartMigration,
+        Event::StartRestore,
+    ] {
+        journal.advance(event).unwrap();
+    }
+    let path = root.path().join("profile.sqlite");
+    let mut destination = Connection::open(&path).unwrap();
+    destination
+        .execute_batch("CREATE TABLE state (value INTEGER); INSERT INTO state VALUES (1);")
+        .unwrap();
+    destination.busy_timeout(std::time::Duration::ZERO).unwrap();
+    let writer = Connection::open(&path).unwrap();
+    writer.execute_batch("BEGIN EXCLUSIVE;").unwrap();
+    let mut snapshot = Connection::open_in_memory().unwrap();
+    snapshot
+        .execute_batch("CREATE TABLE state (value INTEGER); INSERT INTO state VALUES (2);")
+        .unwrap();
+    assert!(matches!(
+        restore_database_snapshot(&mut journal, &mut snapshot, &mut destination),
+        Err(RestoreError::Busy)
+    ));
+    writer.execute_batch("ROLLBACK;").unwrap();
+    assert_eq!(
+        destination
+            .query_row("SELECT value FROM state", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    restore_database_snapshot(&mut journal, &mut snapshot, &mut destination).unwrap();
+    assert_eq!(
+        destination
+            .query_row("SELECT value FROM state", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
 }
 
 #[test]

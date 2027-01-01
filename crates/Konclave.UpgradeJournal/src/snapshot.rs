@@ -6,6 +6,8 @@ use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags};
 use thiserror::Error;
 
+use crate::{Journal, Phase};
+
 /// A finite database snapshot failure.
 #[derive(Debug, Error)]
 pub enum SnapshotError {
@@ -24,6 +26,80 @@ pub enum SnapshotError {
     /// Owner-protected storage or SQLite is unavailable.
     #[error("upgrade.snapshot_storage_unavailable")]
     StorageUnavailable,
+}
+
+/// A finite database restore failure.
+#[derive(Debug, Error)]
+pub enum RestoreError {
+    /// The journal does not authorize pre-activation restoration.
+    #[error("upgrade.restore_not_allowed")]
+    InvalidPhase,
+    /// The journal could not be read.
+    #[error("upgrade.restore_journal_unavailable")]
+    JournalUnavailable,
+    /// The snapshot connection has an open transaction.
+    #[error("upgrade.restore_source_transaction")]
+    SourceTransaction,
+    /// The destination connection has an open transaction.
+    #[error("upgrade.restore_destination_transaction")]
+    DestinationTransaction,
+    /// The snapshot did not pass SQLite's structural integrity check.
+    #[error("upgrade.restore_invalid_snapshot")]
+    InvalidSnapshot,
+    /// SQLite could not acquire the required database locks.
+    #[error("upgrade.restore_busy")]
+    Busy,
+    /// SQLite is unavailable or the restored database failed verification.
+    #[error("upgrade.restore_storage_unavailable")]
+    StorageUnavailable,
+}
+
+enum DatabaseCopyError {
+    Busy,
+    StorageUnavailable,
+}
+
+impl From<DatabaseCopyError> for SnapshotError {
+    fn from(error: DatabaseCopyError) -> Self {
+        match error {
+            DatabaseCopyError::Busy => Self::Busy,
+            DatabaseCopyError::StorageUnavailable => Self::StorageUnavailable,
+        }
+    }
+}
+
+impl From<DatabaseCopyError> for RestoreError {
+    fn from(error: DatabaseCopyError) -> Self {
+        match error {
+            DatabaseCopyError::Busy => Self::Busy,
+            DatabaseCopyError::StorageUnavailable => Self::StorageUnavailable,
+        }
+    }
+}
+
+fn copy_database(
+    source: &Connection,
+    destination: &mut Connection,
+) -> Result<(), DatabaseCopyError> {
+    let backup =
+        Backup::new(source, destination).map_err(|_| DatabaseCopyError::StorageUnavailable)?;
+    loop {
+        match backup
+            .step(-1)
+            .map_err(|_| DatabaseCopyError::StorageUnavailable)?
+        {
+            StepResult::Done => return Ok(()),
+            StepResult::More => {}
+            StepResult::Busy | StepResult::Locked => return Err(DatabaseCopyError::Busy),
+            _ => return Err(DatabaseCopyError::StorageUnavailable),
+        }
+    }
+}
+
+fn has_integrity(connection: &Connection) -> bool {
+    connection
+        .pragma_query_value(None, "integrity_check", |row| row.get::<_, String>(0))
+        .is_ok_and(|result| result == "ok")
 }
 
 /// Copies one SQLite database into an owner-protected recovery-point directory.
@@ -102,21 +178,7 @@ pub fn create_database_snapshot(
     if synchronous != 3 {
         return Err(SnapshotError::StorageUnavailable);
     }
-    {
-        let backup =
-            Backup::new(source, &mut destination).map_err(|_| SnapshotError::StorageUnavailable)?;
-        loop {
-            match backup
-                .step(-1)
-                .map_err(|_| SnapshotError::StorageUnavailable)?
-            {
-                StepResult::Done => break,
-                StepResult::More => {}
-                StepResult::Busy | StepResult::Locked => return Err(SnapshotError::Busy),
-                _ => return Err(SnapshotError::StorageUnavailable),
-            }
-        }
-    }
+    copy_database(source, &mut destination)?;
     destination
         .pragma_update(None, "journal_mode", "DELETE")
         .map_err(|_| SnapshotError::StorageUnavailable)?;
@@ -126,10 +188,7 @@ pub fn create_database_snapshot(
     if !mode.eq_ignore_ascii_case("delete") {
         return Err(SnapshotError::StorageUnavailable);
     }
-    let integrity: String = destination
-        .pragma_query_value(None, "integrity_check", |row| row.get(0))
-        .map_err(|_| SnapshotError::InvalidSnapshot)?;
-    if integrity != "ok" {
+    if !has_integrity(&destination) {
         return Err(SnapshotError::InvalidSnapshot);
     }
     destination
@@ -138,4 +197,48 @@ pub fn create_database_snapshot(
     drop(open_owner_protected_file(&path).map_err(|_| SnapshotError::StorageUnavailable)?);
     file.sync_all()
         .map_err(|_| SnapshotError::StorageUnavailable)
+}
+
+/// Restores one verified SQLite snapshot while the journal is restoring.
+///
+/// The caller must authenticate and bind the snapshot to this operation, open
+/// both databases without creating or migrating them, exclude all other users
+/// of the affected state, and retain the relevant profile and installation
+/// locks throughout coordinated restoration. Restore profiles before the
+/// authorization admission barrier. A successful copy is repeatable, but does
+/// not coordinate other databases, verify application semantics, or establish
+/// filesystem or power-loss durability. Callers must establish those boundaries
+/// before resuming the source.
+///
+/// # Errors
+///
+/// Returns [`RestoreError`] if the journal does not authorize restoration,
+/// either connection has an active transaction, the snapshot is invalid,
+/// SQLite is locked, or storage fails.
+pub fn restore_database_snapshot(
+    journal: &mut Journal,
+    snapshot: &mut Connection,
+    destination: &mut Connection,
+) -> Result<(), RestoreError> {
+    if journal
+        .phase()
+        .map_err(|_| RestoreError::JournalUnavailable)?
+        != Phase::Restoring
+    {
+        return Err(RestoreError::InvalidPhase);
+    }
+    if !snapshot.is_autocommit() {
+        return Err(RestoreError::SourceTransaction);
+    }
+    if !destination.is_autocommit() {
+        return Err(RestoreError::DestinationTransaction);
+    }
+    if !has_integrity(snapshot) {
+        return Err(RestoreError::InvalidSnapshot);
+    }
+    copy_database(snapshot, destination)?;
+    if !has_integrity(destination) {
+        return Err(RestoreError::StorageUnavailable);
+    }
+    Ok(())
 }
