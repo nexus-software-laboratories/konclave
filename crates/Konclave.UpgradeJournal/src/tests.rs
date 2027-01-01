@@ -8,6 +8,22 @@ use super::{
 
 const INSTALLATION_FINGERPRINT: [u8; 32] = [3; 32];
 
+fn create_journal(
+    directory: &std::path::Path,
+    source: Release<'_>,
+    target: Release<'_>,
+) -> Result<Journal, JournalError> {
+    Journal::create(&INSTALLATION_FINGERPRINT, directory, source, target)
+}
+
+fn open_journal(
+    directory: &std::path::Path,
+    source: Release<'_>,
+    target: Release<'_>,
+) -> Result<Journal, JournalError> {
+    Journal::open(&INSTALLATION_FINGERPRINT, directory, source, target)
+}
+
 fn release(version: &str) -> Release<'_> {
     Release {
         version,
@@ -105,15 +121,7 @@ fn committed_phases_survive_reopen_and_activation_forbids_restore() {
     let root = tempfile::tempdir().unwrap();
     let directory = root.path().join("journal");
     ensure_owner_protected_directory(&directory).unwrap();
-    drop(
-        Journal::create(
-            &INSTALLATION_FINGERPRINT,
-            &directory,
-            release("0.1.28"),
-            release("0.1.29"),
-        )
-        .unwrap(),
-    );
+    drop(create_journal(&directory, release("0.1.28"), release("0.1.29")).unwrap());
     let sequence = [
         (Event::ServiceStopped, Phase::Quiesced),
         (Event::SnapshotVerified, Phase::BackedUp),
@@ -122,22 +130,10 @@ fn committed_phases_survive_reopen_and_activation_forbids_restore() {
         (Event::StartActivation, Phase::Activating),
     ];
     for (event, expected) in sequence {
-        let mut journal = Journal::open(
-            &INSTALLATION_FINGERPRINT,
-            &directory,
-            release("0.1.28"),
-            release("0.1.29"),
-        )
-        .unwrap();
+        let mut journal = open_journal(&directory, release("0.1.28"), release("0.1.29")).unwrap();
         assert_eq!(journal.advance(event).unwrap(), expected);
     }
-    let mut journal = Journal::open(
-        &INSTALLATION_FINGERPRINT,
-        &directory,
-        release("0.1.28"),
-        release("0.1.29"),
-    )
-    .unwrap();
+    let mut journal = open_journal(&directory, release("0.1.28"), release("0.1.29")).unwrap();
     assert_eq!(journal.phase().unwrap(), Phase::Activating);
     assert_eq!(recovery(journal.phase().unwrap()), Recovery::ResumeTarget);
     assert!(matches!(
@@ -153,23 +149,11 @@ fn dropped_journal_releases_lock_even_with_a_duplicated_descriptor() {
     let root = tempfile::tempdir().unwrap();
     let directory = root.path().join("journal");
     ensure_owner_protected_directory(&directory).unwrap();
-    let journal = Journal::create(
-        &INSTALLATION_FINGERPRINT,
-        &directory,
-        release("0.1.28"),
-        release("0.1.29"),
-    )
-    .unwrap();
+    let journal = create_journal(&directory, release("0.1.28"), release("0.1.29")).unwrap();
     let duplicate = journal._lock.0.try_clone().unwrap();
     drop(journal);
 
-    let reopened = Journal::open(
-        &INSTALLATION_FINGERPRINT,
-        &directory,
-        release("0.1.28"),
-        release("0.1.29"),
-    )
-    .unwrap();
+    let reopened = open_journal(&directory, release("0.1.28"), release("0.1.29")).unwrap();
     assert_eq!(reopened.phase().unwrap(), Phase::Planned);
     drop(duplicate);
 }
@@ -185,31 +169,14 @@ fn owner_protected_journal_accepts_a_symlinked_ancestor() {
     let alias = root.path().join("alias");
     std::os::unix::fs::symlink(&real, &alias).unwrap();
     assert!(matches!(
-        Journal::create(
-            &INSTALLATION_FINGERPRINT,
-            &alias,
-            release("0.1.28"),
-            release("0.1.29")
-        ),
+        create_journal(&alias, release("0.1.28"), release("0.1.29")),
         Err(JournalError::StorageUnavailable)
     ));
     let aliased_directory = alias.join("journal");
-    let journal = Journal::create(
-        &INSTALLATION_FINGERPRINT,
-        &aliased_directory,
-        release("0.1.28"),
-        release("0.1.29"),
-    )
-    .unwrap();
+    let journal = create_journal(&aliased_directory, release("0.1.28"), release("0.1.29")).unwrap();
     assert_eq!(journal.phase().unwrap(), Phase::Planned);
     drop(journal);
-    let journal = Journal::open(
-        &INSTALLATION_FINGERPRINT,
-        &aliased_directory,
-        release("0.1.28"),
-        release("0.1.29"),
-    )
-    .unwrap();
+    let journal = open_journal(&aliased_directory, release("0.1.28"), release("0.1.29")).unwrap();
     assert_eq!(journal.phase().unwrap(), Phase::Planned);
 }
 
@@ -218,13 +185,7 @@ fn interrupted_restore_remains_retryable_after_reopen() {
     let root = tempfile::tempdir().unwrap();
     let directory = root.path().join("journal");
     ensure_owner_protected_directory(&directory).unwrap();
-    let mut journal = Journal::create(
-        &INSTALLATION_FINGERPRINT,
-        &directory,
-        release("0.1.28"),
-        release("0.1.29"),
-    )
-    .unwrap();
+    let mut journal = create_journal(&directory, release("0.1.28"), release("0.1.29")).unwrap();
     for event in [
         Event::ServiceStopped,
         Event::SnapshotVerified,
@@ -234,13 +195,7 @@ fn interrupted_restore_remains_retryable_after_reopen() {
         journal.advance(event).unwrap();
     }
     drop(journal);
-    let mut journal = Journal::open(
-        &INSTALLATION_FINGERPRINT,
-        &directory,
-        release("0.1.28"),
-        release("0.1.29"),
-    )
-    .unwrap();
+    let mut journal = open_journal(&directory, release("0.1.28"), release("0.1.29")).unwrap();
     assert_eq!(journal.phase().unwrap(), Phase::Restoring);
     assert_eq!(
         recovery(journal.phase().unwrap()),
@@ -385,13 +340,8 @@ fn restore_is_repeatable_only_during_journaled_pre_activation_recovery() {
     let snapshot_directory = root.path().join("snapshot");
     ensure_owner_protected_directory(&journal_directory).unwrap();
     ensure_owner_protected_directory(&snapshot_directory).unwrap();
-    let mut journal = Journal::create(
-        &INSTALLATION_FINGERPRINT,
-        &journal_directory,
-        release("0.1.28"),
-        release("0.1.29"),
-    )
-    .unwrap();
+    let mut journal =
+        create_journal(&journal_directory, release("0.1.28"), release("0.1.29")).unwrap();
     let mut destination = Connection::open(root.path().join("profile.sqlite")).unwrap();
     destination
         .execute_batch(
@@ -441,20 +391,10 @@ fn restore_refuses_activation_invalid_snapshots_and_open_transactions() {
     let activating_directory = root.path().join("activating");
     ensure_owner_protected_directory(&restoring_directory).unwrap();
     ensure_owner_protected_directory(&activating_directory).unwrap();
-    let mut restoring = Journal::create(
-        &INSTALLATION_FINGERPRINT,
-        &restoring_directory,
-        release("0.1.28"),
-        release("0.1.29"),
-    )
-    .unwrap();
-    let mut activating = Journal::create(
-        &INSTALLATION_FINGERPRINT,
-        &activating_directory,
-        release("0.1.28"),
-        release("0.1.29"),
-    )
-    .unwrap();
+    let mut restoring =
+        create_journal(&restoring_directory, release("0.1.28"), release("0.1.29")).unwrap();
+    let mut activating =
+        create_journal(&activating_directory, release("0.1.28"), release("0.1.29")).unwrap();
     for event in [
         Event::ServiceStopped,
         Event::SnapshotVerified,
@@ -511,13 +451,8 @@ fn restore_reports_locks_without_overwriting_state() {
         let root = tempfile::tempdir().unwrap();
         let journal_directory = root.path().join("journal");
         ensure_owner_protected_directory(&journal_directory).unwrap();
-        let mut journal = Journal::create(
-            &INSTALLATION_FINGERPRINT,
-            &journal_directory,
-            release("0.1.28"),
-            release("0.1.29"),
-        )
-        .unwrap();
+        let mut journal =
+            create_journal(&journal_directory, release("0.1.28"), release("0.1.29")).unwrap();
         for event in [
             Event::ServiceStopped,
             Event::SnapshotVerified,
@@ -571,8 +506,7 @@ fn interrupted_multi_database_restore_can_repeat_before_completion() {
     const DIRECTORY: &str = "KONCLAVE_UPGRADE_RESTORE_TEST_DIRECTORY";
     if let Some(directory) = std::env::var_os(DIRECTORY) {
         let directory = std::path::Path::new(&directory);
-        let mut journal = Journal::open(
-            &INSTALLATION_FINGERPRINT,
+        let mut journal = open_journal(
             &directory.join("journal"),
             release("0.1.28"),
             release("0.1.29"),
@@ -588,13 +522,8 @@ fn interrupted_multi_database_restore_can_repeat_before_completion() {
     let root = tempfile::tempdir().unwrap();
     let journal_directory = root.path().join("journal");
     ensure_owner_protected_directory(&journal_directory).unwrap();
-    let mut journal = Journal::create(
-        &INSTALLATION_FINGERPRINT,
-        &journal_directory,
-        release("0.1.28"),
-        release("0.1.29"),
-    )
-    .unwrap();
+    let mut journal =
+        create_journal(&journal_directory, release("0.1.28"), release("0.1.29")).unwrap();
     for name in ["first", "second"] {
         let snapshot_directory = root.path().join(name);
         ensure_owner_protected_directory(&snapshot_directory).unwrap();
@@ -624,13 +553,8 @@ fn interrupted_multi_database_restore_can_repeat_before_completion() {
         .unwrap();
     assert!(status.success());
 
-    let mut journal = Journal::open(
-        &INSTALLATION_FINGERPRINT,
-        &journal_directory,
-        release("0.1.28"),
-        release("0.1.29"),
-    )
-    .unwrap();
+    let mut journal =
+        open_journal(&journal_directory, release("0.1.28"), release("0.1.29")).unwrap();
     assert_eq!(journal.phase().unwrap(), Phase::Restoring);
     for (name, before) in [("first", 1), ("second", 2)] {
         let mut destination = Connection::open(root.path().join(format!("{name}.sqlite"))).unwrap();
@@ -761,8 +685,7 @@ fn committed_intent_survives_abrupt_exit() {
     if let Some(directory) = std::env::var_os(DIRECTORY) {
         let scenario: usize = std::env::var(SCENARIO).unwrap().parse().unwrap();
         let (expected, events, steps, _) = SCENARIOS[scenario];
-        let mut journal = Journal::create(
-            &INSTALLATION_FINGERPRINT,
+        let mut journal = create_journal(
             std::path::Path::new(&directory),
             release("0.1.28"),
             release("0.1.29"),
@@ -787,13 +710,7 @@ fn committed_intent_survives_abrupt_exit() {
             .env(DIRECTORY, &directory)
             .env(SCENARIO, scenario.to_string());
         assert!(child.status().unwrap().success());
-        let journal = Journal::open(
-            &INSTALLATION_FINGERPRINT,
-            &directory,
-            release("0.1.28"),
-            release("0.1.29"),
-        )
-        .unwrap();
+        let journal = open_journal(&directory, release("0.1.28"), release("0.1.29")).unwrap();
         assert_eq!(journal.phase().unwrap(), expected);
         assert_eq!(recovery(journal.phase().unwrap()), expected_recovery);
     }
@@ -804,13 +721,7 @@ fn failed_sqlite_write_does_not_report_a_transition() {
     let root = tempfile::tempdir().unwrap();
     let directory = root.path().join("journal");
     ensure_owner_protected_directory(&directory).unwrap();
-    let mut journal = Journal::create(
-        &INSTALLATION_FINGERPRINT,
-        &directory,
-        release("0.1.28"),
-        release("0.1.29"),
-    )
-    .unwrap();
+    let mut journal = create_journal(&directory, release("0.1.28"), release("0.1.29")).unwrap();
     journal
         .connection
         .pragma_update(None, "query_only", "ON")
@@ -820,13 +731,7 @@ fn failed_sqlite_write_does_not_report_a_transition() {
         Err(JournalError::StorageUnavailable)
     ));
     drop(journal);
-    let journal = Journal::open(
-        &INSTALLATION_FINGERPRINT,
-        &directory,
-        release("0.1.28"),
-        release("0.1.29"),
-    )
-    .unwrap();
+    let journal = open_journal(&directory, release("0.1.28"), release("0.1.29")).unwrap();
     assert_eq!(journal.phase().unwrap(), Phase::Planned);
 }
 
@@ -835,8 +740,7 @@ fn journal_lock_excludes_another_process() {
     const DIRECTORY: &str = "KONCLAVE_UPGRADE_JOURNAL_LOCK_TEST_DIRECTORY";
     if let Some(directory) = std::env::var_os(DIRECTORY) {
         assert!(matches!(
-            Journal::open(
-                &INSTALLATION_FINGERPRINT,
+            open_journal(
                 std::path::Path::new(&directory),
                 release("0.1.28"),
                 release("0.1.29")
@@ -849,13 +753,7 @@ fn journal_lock_excludes_another_process() {
     let root = tempfile::tempdir().unwrap();
     let directory = root.path().join("journal");
     ensure_owner_protected_directory(&directory).unwrap();
-    let journal = Journal::create(
-        &INSTALLATION_FINGERPRINT,
-        &directory,
-        release("0.1.28"),
-        release("0.1.29"),
-    )
-    .unwrap();
+    let journal = create_journal(&directory, release("0.1.28"), release("0.1.29")).unwrap();
     let status = std::process::Command::new(std::env::current_exe().unwrap())
         .arg("--exact")
         .arg("tests::journal_lock_excludes_another_process")
@@ -864,15 +762,7 @@ fn journal_lock_excludes_another_process() {
         .unwrap();
     assert!(status.success());
     drop(journal);
-    assert!(
-        Journal::open(
-            &INSTALLATION_FINGERPRINT,
-            &directory,
-            release("0.1.28"),
-            release("0.1.29")
-        )
-        .is_ok()
-    );
+    assert!(open_journal(&directory, release("0.1.28"), release("0.1.29")).is_ok());
 }
 
 #[test]
@@ -881,38 +771,17 @@ fn conflicts_locks_and_invalid_storage_fail_closed() {
     let directory = root.path().join("journal");
     ensure_owner_protected_directory(&directory).unwrap();
     assert!(matches!(
-        Journal::create(
-            &INSTALLATION_FINGERPRINT,
-            &directory,
-            release(""),
-            release("0.1.29")
-        ),
+        create_journal(&directory, release(""), release("0.1.29")),
         Err(JournalError::InvalidJournal)
     ));
     assert!(matches!(
-        Journal::open(
-            &INSTALLATION_FINGERPRINT,
-            &directory,
-            release("0.1.28"),
-            release("0.1.29")
-        ),
+        open_journal(&directory, release("0.1.28"), release("0.1.29")),
         Err(JournalError::InvalidJournal)
     ));
     assert!(!directory.join("upgrade.sqlite3").exists());
-    let journal = Journal::create(
-        &INSTALLATION_FINGERPRINT,
-        &directory,
-        release("0.1.28"),
-        release("0.1.29"),
-    )
-    .unwrap();
+    let journal = create_journal(&directory, release("0.1.28"), release("0.1.29")).unwrap();
     assert!(matches!(
-        Journal::open(
-            &INSTALLATION_FINGERPRINT,
-            &directory,
-            release("0.1.28"),
-            release("0.1.29")
-        ),
+        open_journal(&directory, release("0.1.28"), release("0.1.29")),
         Err(JournalError::Locked)
     ));
     drop(journal);
@@ -921,33 +790,18 @@ fn conflicts_locks_and_invalid_storage_fail_closed() {
         Err(JournalError::OperationConflict)
     ));
     assert_eq!(
-        Journal::open(
-            &INSTALLATION_FINGERPRINT,
-            &directory,
-            release("0.1.28"),
-            release("0.1.29")
-        )
-        .unwrap()
-        .phase()
-        .unwrap(),
+        open_journal(&directory, release("0.1.28"), release("0.1.29"))
+            .unwrap()
+            .phase()
+            .unwrap(),
         Phase::Planned
     );
     assert!(matches!(
-        Journal::create(
-            &INSTALLATION_FINGERPRINT,
-            &directory,
-            release("0.1.28"),
-            release("0.1.29")
-        ),
+        create_journal(&directory, release("0.1.28"), release("0.1.29")),
         Err(JournalError::OperationConflict)
     ));
     assert!(matches!(
-        Journal::open(
-            &INSTALLATION_FINGERPRINT,
-            &directory,
-            release("0.1.28"),
-            release("0.1.30")
-        ),
+        open_journal(&directory, release("0.1.28"), release("0.1.30")),
         Err(JournalError::OperationConflict)
     ));
     let different_artifact = Release {
@@ -955,12 +809,7 @@ fn conflicts_locks_and_invalid_storage_fail_closed() {
         ..release("0.1.29")
     };
     assert!(matches!(
-        Journal::open(
-            &INSTALLATION_FINGERPRINT,
-            &directory,
-            release("0.1.28"),
-            different_artifact
-        ),
+        open_journal(&directory, release("0.1.28"), different_artifact),
         Err(JournalError::OperationConflict)
     ));
     let different_platform = Release {
@@ -968,23 +817,13 @@ fn conflicts_locks_and_invalid_storage_fail_closed() {
         ..release("0.1.29")
     };
     assert!(matches!(
-        Journal::open(
-            &INSTALLATION_FINGERPRINT,
-            &directory,
-            release("0.1.28"),
-            different_platform
-        ),
+        open_journal(&directory, release("0.1.28"), different_platform),
         Err(JournalError::InvalidJournal)
     ));
     let sidecar = directory.join("upgrade.sqlite3-wal");
     std::fs::write(&sidecar, b"unexpected").unwrap();
     assert!(matches!(
-        Journal::open(
-            &INSTALLATION_FINGERPRINT,
-            &directory,
-            release("0.1.28"),
-            release("0.1.29")
-        ),
+        open_journal(&directory, release("0.1.28"), release("0.1.29")),
         Err(JournalError::InvalidJournal)
     ));
     std::fs::remove_file(sidecar).unwrap();
@@ -992,29 +831,18 @@ fn conflicts_locks_and_invalid_storage_fail_closed() {
     connection.pragma_update(None, "user_version", 1).unwrap();
     drop(connection);
     assert!(matches!(
-        Journal::open(
-            &INSTALLATION_FINGERPRINT,
-            &directory,
-            release("0.1.28"),
-            release("0.1.29")
-        ),
+        open_journal(&directory, release("0.1.28"), release("0.1.29")),
         Err(JournalError::InvalidJournal)
     ));
     let connection = Connection::open(directory.join("upgrade.sqlite3")).unwrap();
     connection.pragma_update(None, "user_version", 99).unwrap();
     drop(connection);
     assert!(matches!(
-        Journal::open(
-            &INSTALLATION_FINGERPRINT,
-            &directory,
-            release("0.1.28"),
-            release("0.1.29")
-        ),
+        open_journal(&directory, release("0.1.28"), release("0.1.29")),
         Err(JournalError::InvalidJournal)
     ));
     assert!(matches!(
-        Journal::create(
-            &INSTALLATION_FINGERPRINT,
+        create_journal(
             &root.path().join("missing"),
             release("0.1.28"),
             release("0.1.29")
