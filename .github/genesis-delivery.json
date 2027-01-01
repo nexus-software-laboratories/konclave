@@ -29,6 +29,7 @@
     "Response continuation conformance",
     "Request-service conformance",
     "Installer lifecycle conformance",
+    "Upgrade migration conformance",
     "Marketplace conformance",
     "Pairing rendezvous conformance",
     "Relay migration conformance",
@@ -103,6 +104,7 @@
         "request-service-conformance",
         "resolve-installer-scope",
         "installer-lifecycle-conformance",
+        "upgrade-migration-conformance",
         "marketplace-conformance",
         "marketplace-materialization",
         "marketplace-client-lifecycle",
@@ -131,6 +133,13 @@
     }
   ],
   "componentWorkflows": [
+    {
+      "source": "project",
+      "path": ".github/workflows/upgrade-migration-conformance.yml",
+      "roles": ["merge-gate"],
+      "draftBehavior": "full",
+      "requiredChecks": ["Upgrade migration conformance"]
+    },
     {
       "source": "project",
       "path": ".github/workflows/documentation-reference.yml",
