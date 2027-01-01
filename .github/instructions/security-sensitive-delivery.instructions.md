@@ -1,5 +1,5 @@
 ---
-applyTo: "Cargo.toml,crates/**/Cargo.toml,apps/**/Cargo.toml,crates/Konclave.*Security/**/*.rs,crates/Konclave.CryptographicCore/**/*.rs,crates/Konclave.LocalAuthorizationStore/**/*.rs,crates/Konclave.LocalServiceTransport/**/*.rs,apps/Konclave.LocalDaemon/**/*.rs,.github/workflows/**/*.yml"
+applyTo: "Cargo.toml,crates/**/Cargo.toml,apps/**/Cargo.toml,crates/Konclave.*Security/**/*.rs,crates/Konclave.CryptographicCore/**/*.rs,crates/Konclave.LocalAuthorizationStore/**/*.rs,crates/Konclave.LocalServiceTransport/**/*.rs,crates/Konclave.UpgradeJournal/**/*.rs,apps/Konclave.LocalDaemon/**/*.rs,.github/workflows/**/*.yml"
 scope: "new crates and security-sensitive state machines"
 ---
 

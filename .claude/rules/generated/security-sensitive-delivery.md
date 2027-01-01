@@ -8,6 +8,7 @@ paths:
   - "crates/Konclave.CryptographicCore/**/*.rs"
   - "crates/Konclave.LocalAuthorizationStore/**/*.rs"
   - "crates/Konclave.LocalServiceTransport/**/*.rs"
+  - "crates/Konclave.UpgradeJournal/**/*.rs"
   - "apps/Konclave.LocalDaemon/**/*.rs"
   - ".github/workflows/**/*.yml"
 ---
