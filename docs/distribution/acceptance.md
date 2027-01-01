@@ -83,9 +83,10 @@ its transactional schema-2 migration preserves live state.
 
 The dispatchable `Populated upgrade characterization` runs the source installer on
 hosted Windows with immutable release pairs v0.1.28 to v0.1.29, v0.1.28 to v0.1.35,
-and v0.1.34 to v0.1.35, using externally supplied profile wrapping keys. The first
-two pairs cross a profile schema boundary. The fixture checks retained identities,
-an active grant's stored claims and issuance identity, a suspended-profile
+and v0.1.34 to v0.1.35, using externally supplied profile wrapping keys. The fixture
+checks all 17 populated profile databases before and after each switch: the first two
+pairs move from schema 23 to 24, while the third remains on schema 24. It checks
+retained identities, an active grant's stored claims and issuance identity, a suspended-profile
 authorization boundary, conversation history, a pending local delivery notification,
 and an exact send retry without duplicate history. An installed client remains alive
 across the service switch, reconnects, and obtains the same device identity while
@@ -93,8 +94,8 @@ its original active grant remains unchanged. These are healthy-path observations
 not a supported-version matrix: they do not prove interrupted recovery, safe
 rollback, native key-custody conversion, or power-loss durability. All three
 scenarios passed in
-[this hosted run](https://github.com/nexus-software-laboratories/konclave/actions/runs/53200615577)
-at revision `79bcf0d23b0ca25734b583bf14cd151a29b813ec`.
+[this hosted run](https://github.com/nexus-software-laboratories/konclave/actions/runs/53209297463)
+at revision `aa4874602dbb4ab7fde0659779a2e6d59d1b111a`.
 
 ## Proprietary Copilot boundary
 
