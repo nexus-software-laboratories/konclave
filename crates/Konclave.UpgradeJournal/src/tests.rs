@@ -142,6 +142,74 @@ fn interrupted_restore_remains_retryable_after_reopen() {
 }
 
 #[test]
+fn committed_intent_survives_abrupt_exit() {
+    const DIRECTORY: &str = "KONCLAVE_UPGRADE_JOURNAL_TEST_DIRECTORY";
+    const ACTIVATE: &str = "KONCLAVE_UPGRADE_JOURNAL_TEST_ACTIVATE";
+    if let Some(directory) = std::env::var_os(DIRECTORY) {
+        let mut journal =
+            Journal::create(std::path::Path::new(&directory), "0.1.28", "0.1.29").unwrap();
+        for event in [
+            Event::ServiceStopped,
+            Event::SnapshotVerified,
+            Event::StartMigration,
+        ] {
+            journal.advance(event).unwrap();
+        }
+        if std::env::var_os(ACTIVATE).is_some() {
+            journal.advance(Event::MigrationVerified).unwrap();
+            journal.advance(Event::StartActivation).unwrap();
+        }
+        std::process::exit(0);
+    }
+
+    for (activate, expected) in [(false, Phase::Migrating), (true, Phase::Activating)] {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("journal");
+        ensure_owner_protected_directory(&directory).unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .arg("--exact")
+            .arg("tests::committed_intent_survives_abrupt_exit")
+            .env(DIRECTORY, &directory);
+        if activate {
+            child.env(ACTIVATE, "1");
+        } else {
+            child.env_remove(ACTIVATE);
+        }
+        assert!(child.status().unwrap().success());
+        let journal = Journal::open(&directory, "0.1.28", "0.1.29").unwrap();
+        assert_eq!(journal.phase().unwrap(), expected);
+        assert_eq!(
+            recovery(expected),
+            if activate {
+                Recovery::ResumeTarget
+            } else {
+                Recovery::RestoreSnapshot
+            }
+        );
+    }
+}
+
+#[test]
+fn failed_sqlite_write_does_not_report_a_transition() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("journal");
+    ensure_owner_protected_directory(&directory).unwrap();
+    let mut journal = Journal::create(&directory, "0.1.28", "0.1.29").unwrap();
+    journal
+        .connection
+        .pragma_update(None, "query_only", "ON")
+        .unwrap();
+    assert!(matches!(
+        journal.advance(Event::ServiceStopped),
+        Err(JournalError::StorageUnavailable)
+    ));
+    drop(journal);
+    let journal = Journal::open(&directory, "0.1.28", "0.1.29").unwrap();
+    assert_eq!(journal.phase().unwrap(), Phase::Planned);
+}
+
+#[test]
 fn conflicts_locks_and_invalid_storage_fail_closed() {
     let root = tempfile::tempdir().unwrap();
     let directory = root.path().join("journal");
