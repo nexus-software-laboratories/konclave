@@ -552,6 +552,75 @@ fn interrupted_multi_database_restore_can_repeat_before_completion() {
 }
 
 #[test]
+fn sqlite_persistent_barrier_survives_interrupted_transaction_and_mode_change() {
+    const DATABASE: &str = "KONCLAVE_UPGRADE_PERSISTENT_BARRIER_TEST_DATABASE";
+    if let Some(path) = std::env::var_os(DATABASE) {
+        let connection = Connection::open(path).unwrap();
+        connection
+            .execute_batch(
+                "PRAGMA journal_mode = PERSIST;
+                 PRAGMA synchronous = FULL;
+                 PRAGMA cache_size = 2;
+                 BEGIN IMMEDIATE;
+                 UPDATE barrier SET version = 2;
+                 UPDATE padding SET value = zeroblob(4095);",
+            )
+            .unwrap();
+        std::process::exit(0);
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("barrier.sqlite");
+    let connection = Connection::open(&path).unwrap();
+    connection
+        .execute_batch(
+            "PRAGMA journal_mode = PERSIST;
+             PRAGMA synchronous = FULL;
+             CREATE TABLE barrier (version INTEGER NOT NULL);
+             INSERT INTO barrier VALUES (3);
+             CREATE TABLE padding (value BLOB NOT NULL);
+             WITH RECURSIVE seq(x) AS (
+                 SELECT 1 UNION ALL SELECT x + 1 FROM seq WHERE x < 64
+             )
+             INSERT INTO padding SELECT zeroblob(4096) FROM seq;",
+        )
+        .unwrap();
+    drop(connection);
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--exact")
+        .arg("tests::sqlite_persistent_barrier_survives_interrupted_transaction_and_mode_change")
+        .env(DATABASE, &path)
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let journal = std::fs::read(root.path().join("barrier.sqlite-journal")).unwrap();
+    assert!(journal.starts_with(&[0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7]));
+    let copied = root.path().join("unrecovered.sqlite");
+    std::fs::copy(&path, &copied).unwrap();
+    let unrecovered = Connection::open(&copied).unwrap();
+    assert_eq!(
+        unrecovered
+            .query_row("SELECT version FROM barrier", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+    drop(unrecovered);
+    let reopened = Connection::open(&path).unwrap();
+    reopened
+        .pragma_update(None, "journal_mode", "DELETE")
+        .unwrap();
+    assert_eq!(
+        reopened
+            .query_row("SELECT version FROM barrier", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        3
+    );
+}
+
+#[test]
 fn committed_intent_survives_abrupt_exit() {
     const DIRECTORY: &str = "KONCLAVE_UPGRADE_JOURNAL_TEST_DIRECTORY";
     const SCENARIO: &str = "KONCLAVE_UPGRADE_JOURNAL_TEST_SCENARIO";
