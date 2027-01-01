@@ -132,7 +132,18 @@ function Test-ReleasedInstallationVersionGuard {
             'local authorization storage schema is unsupported'
         }
         if (-not $output.Contains($expected)) {
-            throw 'Released authorization version probe reached an unexpected boundary.'
+            $knownFailures = @(
+                'reading local-service installation',
+                'opening durable local authorization state',
+                'local authorization store input is invalid',
+                'local authorization storage is unavailable',
+                'local authorization storage is invalid',
+                'local authorization storage is corrupt',
+                'local authorization storage is unsafe',
+                'local authorization storage schema is unsupported',
+                'local authorization storage installation does not match'
+            ) | Where-Object { $output.Contains($_) }
+            throw "Released authorization version probe for schema $schema reached an unexpected boundary: $($knownFailures -join '; ')."
         }
     }
 }
