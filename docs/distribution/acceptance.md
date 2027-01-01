@@ -60,8 +60,8 @@ tag.
 The required `Installer lifecycle conformance` gate runs on hosted Linux, Windows,
 and macOS. It proves owner-only state publication, bounded ZIP and tar extraction,
 traversal rejection, host-target selection, legacy raw-extension backup, Windows
-owner-session task install/status/uninstall, and deterministic recovery from an
-unhealthy update without publishing new state.
+owner-session task install/status/uninstall, and failure handling that does not
+automatically restart the source after an unhealthy update.
 
 Gateway-container execution uses host-loopback networking only inside the acceptance
 harness so the owner-verified Unix local-service socket retains the host account's
@@ -90,10 +90,14 @@ retained identities, an active grant's stored claims and issuance identity, a su
 authorization boundary, conversation history, a pending local delivery notification,
 and an exact send retry without duplicate history. An installed client remains alive
 across the service switch, reconnects, and obtains the same device identity while
-its original active grant remains unchanged. These are healthy-path observations,
-not a supported-version matrix: they do not prove interrupted recovery, safe
-rollback, native key-custody conversion, or power-loss durability. All three
-scenarios passed in
+its original active grant remains unchanged. A fourth scenario stops the installer
+after the v0.1.35 candidate serves populated profiles and performs message operations,
+but before installation state is published. It then checks that reinstalling the
+recorded source is refused and verifies the candidate's exact retries. This is
+process-interruption characterization, not journaled recovery. These scenarios are
+not a supported-version matrix and do not prove safe rollback, native key-custody
+conversion, independent-start prevention, or power-loss durability. The three
+healthy scenarios passed in
 [this hosted run](https://github.com/nexus-software-laboratories/konclave/actions/runs/53209297463)
 at revision `aa4874602dbb4ab7fde0659779a2e6d59d1b111a`.
 

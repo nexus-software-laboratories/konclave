@@ -9,7 +9,8 @@ param(
     [int]$CandidateProfileSchema = 0,
     [switch]$UseCandidateInstaller,
     [switch]$RelayCutoverOnly,
-    [switch]$PopulatedUpgradeOnly
+    [switch]$PopulatedUpgradeOnly,
+    [switch]$InterruptAfterHealth
 )
 
 $ErrorActionPreference = 'Stop'
@@ -26,6 +27,9 @@ if (($RelayCutoverOnly -or $PopulatedUpgradeOnly) -and (
 }
 if ($RelayCutoverOnly -and $PopulatedUpgradeOnly) {
     throw 'Select only one populated acceptance scenario.'
+}
+if ($InterruptAfterHealth -and -not $PopulatedUpgradeOnly) {
+    throw 'Interrupted upgrade acceptance requires the populated fixture.'
 }
 if ($PopulatedUpgradeOnly -and (
     $BaselineProfileSchema -le 0 -or $CandidateProfileSchema -le 0
@@ -209,6 +213,75 @@ function Invoke-Installer {
 
     $output = & $Installer @Arguments
     return ($output -join "`n") | ConvertFrom-Json -Depth 20
+}
+
+function Invoke-InterruptedInstaller {
+    param(
+        [string]$Installer,
+        [string]$DataRoot,
+        [string]$ReleaseDirectory,
+
+        [Parameter(Mandatory)]
+        [scriptblock]$BeforeInterruption
+    )
+
+    $runtimePath = Join-Path (Split-Path -Parent $Installer) 'InstallationRuntime.Functions.ps1'
+    $original = [IO.File]::ReadAllBytes($runtimePath)
+    $runtime = [Text.Encoding]::UTF8.GetString($original)
+    $boundary = '            & $HealthInvoker $CandidateRoot $Paths'
+    if ([regex]::Matches($runtime, [regex]::Escape($boundary)).Count -ne 1) {
+        throw 'Installer activation boundary is unavailable or ambiguous.'
+    }
+    $instrumented = $runtime.Replace(
+        $boundary,
+        $boundary + "`n" +
+            "            [Console]::Out.WriteLine('target-healthy')`n" +
+            "            [void][Console]::In.ReadLine()"
+    )
+    $process = $null
+    try {
+        [IO.File]::WriteAllText($runtimePath, $instrumented, [Text.UTF8Encoding]::new($false))
+        $start = [Diagnostics.ProcessStartInfo]::new()
+        $start.FileName = (Get-Process -Id $PID).Path
+        $start.UseShellExecute = $false
+        $start.CreateNoWindow = $true
+        $start.RedirectStandardInput = $true
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        foreach ($argument in @(
+            '-NoLogo', '-NoProfile', '-NonInteractive', '-File', $Installer,
+            '-Action', 'Update', '-DataRoot', $DataRoot,
+            '-ReleaseDirectory', $ReleaseDirectory
+        )) {
+            [void]$start.ArgumentList.Add($argument)
+        }
+        $process = [Diagnostics.Process]::Start($start)
+        $stderr = $process.StandardError.ReadToEndAsync()
+        $signal = $process.StandardOutput.ReadLineAsync().WaitAsync(
+            [TimeSpan]::FromMinutes(4)
+        ).GetAwaiter().GetResult()
+        if ($signal -cne 'target-healthy' -or $process.HasExited) {
+            throw 'Installer did not reach the target activation boundary.'
+        }
+        & $BeforeInterruption
+        Stop-Process -Id $process.Id -ErrorAction Stop
+        $process.WaitForExit()
+        [void]$stderr.GetAwaiter().GetResult()
+    }
+    finally {
+        try {
+            if ($null -ne $process) {
+                if (-not $process.HasExited) {
+                    Stop-Process -Id $process.Id -ErrorAction Stop
+                    $process.WaitForExit()
+                }
+                $process.Dispose()
+            }
+        }
+        finally {
+            [IO.File]::WriteAllBytes($runtimePath, $original)
+        }
+    }
 }
 
 function Assert-InstallerAction {
@@ -454,13 +527,64 @@ try {
                 -Phase 'prepare-upgrade' `
                 -ExpectedProfileSchema $BaselineProfileSchema `
                 @probe
-            $updated = Invoke-Installer -Installer $installer -Arguments @{
-                Action = 'Update'
-                ReleaseDirectory = $candidateRelease
-                DataRoot = $dataRoot
+            if ($InterruptAfterHealth) {
+                $paths = Get-InstallationPaths -DataRoot $dataRoot
+                $candidate = Get-ReleaseInstallationCandidate -ReleaseDirectory $candidateRelease
+                $candidateRoot = Join-Path `
+                    $paths.versionsRoot `
+                    ([string]$candidate.record.version) `
+                    ([string]$candidate.record.rootDirectory)
+                $beforeInterruption = {
+                    $probe.InstallRoot = $candidateRoot
+                    $during = Invoke-InstalledRelayProbe `
+                        -Phase 'finish-upgrade' `
+                        -ExpectedProfileSchema $CandidateProfileSchema `
+                        @probe
+                    if ($during -cne $before) {
+                        throw 'Candidate changed retained identities before interruption.'
+                    }
+                }
+                Invoke-InterruptedInstaller `
+                    -Installer $installer `
+                    -DataRoot $dataRoot `
+                    -ReleaseDirectory $candidateRelease `
+                    -BeforeInterruption $beforeInterruption
+                $managerInstallRoot = Get-InstalledVersionRoot -Paths $paths -Record $candidate.record
+                $interruptedState = Read-InstallationState -Path $paths.statePath
+                if ([string]$interruptedState.activeVersion -cne $baselineVersion) {
+                    throw 'Interrupted upgrade unexpectedly published the candidate version.'
+                }
+                $failure = ''
+                try {
+                    [void](Invoke-Installer -Installer $installer -Arguments $installArguments)
+                }
+                catch {
+                    $failure = $_.Exception.Message
+                }
+                if ($failure -cne 'installer.recovery_required') {
+                    throw 'Interrupted upgrade did not refuse the recorded source.'
+                }
+                $tasks = @(Get-ScheduledTask | Where-Object TaskName -CEQ 'KonclaveLocalService')
+                if (
+                    $tasks.Count -ne 1 -or
+                    @($tasks[0].Actions).Count -ne 1 -or
+                    -not ([string]$tasks[0].Actions[0].Execute).Equals(
+                        (Join-Path $managerInstallRoot 'bin' 'KonclaveLocalService.exe'),
+                        [StringComparison]::OrdinalIgnoreCase
+                    )
+                ) {
+                    throw 'Interrupted upgrade changed candidate supervision.'
+                }
             }
-            Assert-InstallerAction -Result $updated -Action Update -Version $candidateVersion
-            $managerInstallRoot = [string]$updated.installRoot
+            else {
+                $updated = Invoke-Installer -Installer $installer -Arguments @{
+                    Action = 'Update'
+                    ReleaseDirectory = $candidateRelease
+                    DataRoot = $dataRoot
+                }
+                Assert-InstallerAction -Result $updated -Action Update -Version $candidateVersion
+                $managerInstallRoot = [string]$updated.installRoot
+            }
             Test-ReleasedInstallationVersionGuard `
                 -InstallRoot $managerInstallRoot `
                 -DataRoot $dataRoot `
@@ -486,10 +610,20 @@ try {
         finally {
             Stop-InstallationProbeProcess -Process $grantProbe
         }
-        $uninstalled = Invoke-Installer $installer @{ Action = 'Uninstall'; DataRoot = $dataRoot }
-        Assert-InstallerAction $uninstalled Uninstalled $candidateVersion
+        if ($InterruptAfterHealth) {
+            & $manager -Action Uninstall -InstallRoot $managerInstallRoot -ConfigPath $managerConfig
+        }
+        else {
+            $uninstalled = Invoke-Installer $installer @{ Action = 'Uninstall'; DataRoot = $dataRoot }
+            Assert-InstallerAction $uninstalled Uninstalled $candidateVersion
+        }
         $managerInstallRoot = $null
-        Write-Output 'Populated upgrade preserved identities, authorization, conversation, pending delivery, and exact retry.'
+        if ($InterruptAfterHealth) {
+            Write-Output 'Interrupted populated upgrade retained target supervision and refused the recorded source.'
+        }
+        else {
+            Write-Output 'Populated upgrade preserved identities, authorization, conversation, pending delivery, and exact retry.'
+        }
         return
     }
 
@@ -846,6 +980,18 @@ finally {
     $env:LOCALAPPDATA = $previousLocalAppData
     $tasks = @(Get-ScheduledTask | Where-Object TaskName -CEQ 'KonclaveLocalService')
     if ($null -ne $manager -and $tasks.Count -ne 0) {
+        if ($InterruptAfterHealth) {
+            $taskAction = @($tasks[0].Actions)[0]
+            $binary = [string]$taskAction.Execute
+            $taskRoot = Split-Path -Parent (Split-Path -Parent $binary)
+            if (-not $taskRoot.StartsWith(
+                $root + [IO.Path]::DirectorySeparatorChar,
+                [StringComparison]::OrdinalIgnoreCase
+            )) {
+                throw 'Interrupted fixture found supervision outside its isolated installation.'
+            }
+            $managerInstallRoot = $taskRoot
+        }
         if ($null -eq $managerInstallRoot) {
             $taskAction = @($tasks[0].Actions)[0]
             $binary = [string]$taskAction.Execute
