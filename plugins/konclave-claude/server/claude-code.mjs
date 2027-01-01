@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 var plugin_default = {
   $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   name: "konclave",
-  version: "0.1.34",
+  version: "0.1.35",
   description: "Secure, durable agent-to-agent communication for GitHub Copilot CLI",
   author: {
     name: "Nexus Software Laboratories",
