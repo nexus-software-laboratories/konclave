@@ -36,6 +36,8 @@ function retainedGrant(directory, profile) {
       .prepare(`
         SELECT hex(grant_id) AS grant_id, hex(issuer_key_id) AS issuer_key_id,
           issuer_key_version, hex(session_public_key) AS session_public_key,
+          hex(issuer_client_instance) AS issuer_client_instance,
+          hex(issuance_request_id) AS issuance_request_id,
           harness, evidence_bits, policy_version, issued_at_unix_milliseconds,
           expires_at_unix_milliseconds, capabilities
         FROM authorization_grant
