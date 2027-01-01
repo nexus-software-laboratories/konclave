@@ -606,23 +606,19 @@ try {
         throw 'Direct activation did not leave exactly one Konclave plugin.'
     }
 
-    $updated = Invoke-Installer -Installer $installer -Arguments @{
-        Action = 'Update'
-        ReleaseDirectory = $candidateRelease
-        DataRoot = $dataRoot
+    $paths = Get-InstallationPaths -DataRoot $dataRoot
+    $originalState = Read-InstallationState -Path $paths.statePath
+    $candidate = Get-ReleaseInstallationCandidate -ReleaseDirectory $candidateRelease
+    $candidateFiles = Install-ReleaseCandidateFiles -Paths $paths -Candidate $candidate
+    if (-not $candidateFiles.created) {
+        throw 'Candidate fixture unexpectedly reused an existing installation.'
     }
-    Assert-InstallerAction -Result $updated -Action Update -Version $candidateVersion
-    Write-Output 'lifecycle: candidate updated'
-    $candidateInstallRoot = [string]$updated.installRoot
-
-    $rolledBack = Invoke-Installer -Installer $installer -Arguments @{
-        Action = 'Rollback'
-        DataRoot = $dataRoot
-    }
-    Assert-InstallerAction -Result $rolledBack -Action RolledBack -Version $baselineVersion
-    Write-Output 'lifecycle: candidate rolled back'
-    $managerInstallRoot = [string]$rolledBack.installRoot
-
+    $fixtureState = New-InstallationState `
+        -ActiveVersion ([string]$originalState.activeVersion) `
+        -PreviousVersion ([string]$originalState.previousVersion) `
+        -Versions (@($originalState.versions) + @($candidate.record))
+    Write-InstallationState -Path $paths.statePath -State $fixtureState
+    $candidateInstallRoot = [string]$candidateFiles.root
     $candidateService = Join-Path $candidateInstallRoot 'bin' 'KonclaveLocalService.exe'
     $healthyCandidateService = "$candidateService.healthy"
     Move-Item -LiteralPath $candidateService -Destination $healthyCandidateService
@@ -655,16 +651,23 @@ try {
         throw 'Failed update did not retain the previous active version.'
     }
     $statusFailed = $false
+    $status = $null
     try {
-        [void](Invoke-Installer -Installer $installer -Arguments @{
+        $status = Invoke-Installer -Installer $installer -Arguments @{
             Action = 'Status'
             DataRoot = $dataRoot
-        })
+        }
     }
     catch {
         $statusFailed = $true
     }
-    if (-not $statusFailed) {
+    if ($UseCandidateInstaller) {
+        if ($statusFailed) {
+            throw 'The released installer did not restore its previous runtime.'
+        }
+        Assert-InstallerAction -Result $status -Action Healthy -Version $baselineVersion
+    }
+    elseif (-not $statusFailed) {
         throw 'Failed update unexpectedly left a healthy supervised runtime.'
     }
     if (
@@ -675,17 +678,67 @@ try {
     ) {
         throw 'Status changed installer-owned Agent Plugin state.'
     }
-    Write-Output 'lifecycle: failed candidate and previous runtime stopped'
+    Write-Output 'lifecycle: failed update supervision behavior verified'
 
     # The substituted executable above did not open or modify the profile.
-    $updatedAgain = Invoke-Installer -Installer $installer -Arguments @{
+    Write-InstallationState -Path $paths.statePath -State $originalState
+    Remove-InstallerDirectory -Path (Join-Path $paths.versionsRoot $candidateVersion)
+    $updated = Invoke-Installer -Installer $installer -Arguments @{
         Action = 'Update'
         ReleaseDirectory = $candidateRelease
         DataRoot = $dataRoot
     }
-    Assert-InstallerAction -Result $updatedAgain -Action Switch -Version $candidateVersion
-    Write-Output 'lifecycle: retained candidate reactivated'
-    $managerInstallRoot = [string]$updatedAgain.installRoot
+    Assert-InstallerAction -Result $updated -Action Update -Version $candidateVersion
+    Write-Output 'lifecycle: candidate updated'
+    $managerInstallRoot = [string]$updated.installRoot
+
+    if ($UseCandidateInstaller) {
+        $rolledBack = Invoke-Installer -Installer $installer -Arguments @{
+            Action = 'Rollback'
+            DataRoot = $dataRoot
+        }
+        Assert-InstallerAction -Result $rolledBack -Action RolledBack -Version $baselineVersion
+        $updatedAgain = Invoke-Installer -Installer $installer -Arguments @{
+            Action = 'Update'
+            ReleaseDirectory = $candidateRelease
+            DataRoot = $dataRoot
+        }
+        Assert-InstallerAction -Result $updatedAgain -Action Switch -Version $candidateVersion
+        $managerInstallRoot = [string]$updatedAgain.installRoot
+    }
+    else {
+        foreach ($case in @(
+            @{
+                arguments = @{ Action = 'Rollback'; DataRoot = $dataRoot }
+                expected = 'installer.rollback_unqualified'
+            },
+            @{
+                arguments = @{
+                    Action = 'Update'
+                    ReleaseDirectory = $baselineRelease
+                    DataRoot = $dataRoot
+                }
+                expected = 'installer.downgrade_unqualified'
+            }
+        )) {
+            $failure = ''
+            try {
+                [void](Invoke-Installer -Installer $installer -Arguments $case.arguments)
+            }
+            catch {
+                $failure = $_.Exception.Message
+            }
+            if ($failure -cne $case.expected) {
+                throw "Expected downgrade refusal '$($case.expected)', received '$failure'."
+            }
+            $status = Invoke-Installer -Installer $installer -Arguments @{
+                Action = 'Status'
+                DataRoot = $dataRoot
+            }
+            Assert-InstallerAction -Result $status -Action Healthy -Version $candidateVersion
+        }
+        Write-Output 'lifecycle: unqualified downgrades rejected without stopping the service'
+    }
     $activatedAgain = Invoke-Installer -Installer $installer -Arguments @{
         Action = 'ActivatePlugin'
         DataRoot = $dataRoot
@@ -806,4 +859,4 @@ finally {
     }
 }
 
-Write-Output 'Native installer clean, repeat, update, recovery, rollback, and uninstall passed.'
+Write-Output 'Native installer lifecycle acceptance passed.'
