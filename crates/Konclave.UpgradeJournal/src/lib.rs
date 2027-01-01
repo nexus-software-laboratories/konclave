@@ -341,7 +341,9 @@ impl Journal {
         Phase::try_from(value)
     }
 
-    /// Commits the next phase before the caller performs its associated action.
+    /// Commits one transition. Intent events must be committed before their side
+    /// effects; completion events must be recorded only after their prerequisites
+    /// have been verified.
     ///
     /// # Errors
     ///
