@@ -32,6 +32,7 @@ jobs:
           set -euo pipefail
           cargo fmt --package KonclaveUpgradeJournal -- --check
           cargo test --locked --package KonclaveUpgradeJournal
+          cargo test --locked --package KonclaveLocalAuthorizationStore --test store inspection_
           cargo clippy --locked --package KonclaveUpgradeJournal --all-targets -- -D warnings
 
   upgrade-journal-platform:
@@ -57,4 +58,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Verify upgrade journal
         shell: bash
-        run: cargo test --locked --package KonclaveUpgradeJournal
+        run: |
+          set -euo pipefail
+          cargo test --locked --package KonclaveUpgradeJournal
+          cargo test --locked --package KonclaveLocalAuthorizationStore --test store inspection_
