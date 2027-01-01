@@ -85,13 +85,15 @@ The dispatchable `Populated upgrade characterization` runs the source installer 
 hosted Windows with immutable release pairs v0.1.28 to v0.1.29, v0.1.28 to v0.1.35,
 and v0.1.34 to v0.1.35, using externally supplied profile wrapping keys. The first
 two pairs cross a profile schema boundary. The fixture checks retained identities,
-a suspended-profile authorization boundary, conversation history, a pending local
-delivery notification, and an exact send retry without duplicate history. These
-are healthy-path observations, not a supported-version matrix: they do not prove
-interrupted recovery, safe rollback, native key-custody conversion, or power-loss
-durability. All three scenarios passed in
-[this hosted run](https://github.com/nexus-software-laboratories/konclave/actions/runs/53195981849)
-at revision `21371d651ef1daedd526531753eb51efd4477aa8`.
+an active grant's stored claims and issuance identity, a suspended-profile
+authorization boundary, conversation history, a pending local delivery notification,
+and an exact send retry without duplicate history. The grant check does not prove a
+disconnected client can reuse the grant after restart. These are healthy-path
+observations, not a supported-version matrix: they do not prove interrupted recovery,
+safe rollback, native key-custody conversion, or power-loss durability. All three
+scenarios passed in
+[this hosted run](https://github.com/nexus-software-laboratories/konclave/actions/runs/53199221277)
+at revision `21b714c21d272def1eaa03203e121be00b84beaa`.
 
 ## Proprietary Copilot boundary
 
