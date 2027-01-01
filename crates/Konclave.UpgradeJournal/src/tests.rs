@@ -1,0 +1,183 @@
+use KonclaveSecretStorage::ensure_owner_protected_directory;
+use rusqlite::Connection;
+
+use super::{Event, Journal, JournalError, Phase, Recovery, recovery, transition};
+
+const PHASES: [Phase; 10] = [
+    Phase::Planned,
+    Phase::Quiesced,
+    Phase::BackedUp,
+    Phase::Migrating,
+    Phase::Migrated,
+    Phase::Activating,
+    Phase::Committed,
+    Phase::Restoring,
+    Phase::Restored,
+    Phase::Cancelled,
+];
+const EVENTS: [Event; 9] = [
+    Event::ServiceStopped,
+    Event::SnapshotVerified,
+    Event::StartMigration,
+    Event::MigrationVerified,
+    Event::StartActivation,
+    Event::ActivationVerified,
+    Event::StartRestore,
+    Event::RestoreVerified,
+    Event::Cancel,
+];
+
+#[test]
+fn finite_transition_and_recovery_table() {
+    let allowed = [
+        (Phase::Planned, Event::ServiceStopped, Phase::Quiesced),
+        (Phase::Quiesced, Event::SnapshotVerified, Phase::BackedUp),
+        (Phase::BackedUp, Event::StartMigration, Phase::Migrating),
+        (Phase::Migrating, Event::MigrationVerified, Phase::Migrated),
+        (Phase::Migrated, Event::StartActivation, Phase::Activating),
+        (
+            Phase::Activating,
+            Event::ActivationVerified,
+            Phase::Committed,
+        ),
+        (Phase::Migrating, Event::StartRestore, Phase::Restoring),
+        (Phase::Migrated, Event::StartRestore, Phase::Restoring),
+        (Phase::Restoring, Event::RestoreVerified, Phase::Restored),
+        (Phase::Planned, Event::Cancel, Phase::Cancelled),
+        (Phase::Quiesced, Event::Cancel, Phase::Cancelled),
+        (Phase::BackedUp, Event::Cancel, Phase::Cancelled),
+    ];
+    let recoveries = [
+        Recovery::ResumeSource,
+        Recovery::ResumeSource,
+        Recovery::ResumeSource,
+        Recovery::RestoreSnapshot,
+        Recovery::RestoreSnapshot,
+        Recovery::ResumeTarget,
+        Recovery::ResumeTarget,
+        Recovery::RestoreSnapshot,
+        Recovery::ResumeSource,
+        Recovery::ResumeSource,
+    ];
+    for (phase, expected_recovery) in PHASES.into_iter().zip(recoveries) {
+        assert_eq!(recovery(phase), expected_recovery);
+        for event in EVENTS {
+            let expected = allowed
+                .iter()
+                .find(|(candidate_phase, candidate_event, _)| {
+                    *candidate_phase == phase && *candidate_event == event
+                })
+                .map(|(_, _, next)| *next);
+            match expected {
+                Some(next) => assert_eq!(transition(phase, event).unwrap(), next),
+                None => assert!(matches!(
+                    transition(phase, event),
+                    Err(JournalError::InvalidTransition)
+                )),
+            }
+        }
+    }
+    assert!(matches!(
+        Phase::try_from(0),
+        Err(JournalError::InvalidJournal)
+    ));
+    assert!(matches!(
+        Phase::try_from(11),
+        Err(JournalError::InvalidJournal)
+    ));
+}
+
+#[test]
+fn committed_phases_survive_reopen_and_activation_forbids_restore() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("journal");
+    ensure_owner_protected_directory(&directory).unwrap();
+    drop(Journal::create(&directory, "0.1.28", "0.1.29").unwrap());
+    let sequence = [
+        (Event::ServiceStopped, Phase::Quiesced),
+        (Event::SnapshotVerified, Phase::BackedUp),
+        (Event::StartMigration, Phase::Migrating),
+        (Event::MigrationVerified, Phase::Migrated),
+        (Event::StartActivation, Phase::Activating),
+    ];
+    for (event, expected) in sequence {
+        let mut journal = Journal::open(&directory, "0.1.28", "0.1.29").unwrap();
+        assert_eq!(journal.advance(event).unwrap(), expected);
+    }
+    let mut journal = Journal::open(&directory, "0.1.28", "0.1.29").unwrap();
+    assert_eq!(journal.phase().unwrap(), Phase::Activating);
+    assert_eq!(recovery(journal.phase().unwrap()), Recovery::ResumeTarget);
+    assert!(matches!(
+        journal.advance(Event::StartRestore),
+        Err(JournalError::InvalidTransition)
+    ));
+    assert_eq!(journal.phase().unwrap(), Phase::Activating);
+}
+
+#[test]
+fn interrupted_restore_remains_retryable_after_reopen() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("journal");
+    ensure_owner_protected_directory(&directory).unwrap();
+    let mut journal = Journal::create(&directory, "0.1.28", "0.1.29").unwrap();
+    for event in [
+        Event::ServiceStopped,
+        Event::SnapshotVerified,
+        Event::StartMigration,
+        Event::StartRestore,
+    ] {
+        journal.advance(event).unwrap();
+    }
+    drop(journal);
+    let mut journal = Journal::open(&directory, "0.1.28", "0.1.29").unwrap();
+    assert_eq!(journal.phase().unwrap(), Phase::Restoring);
+    assert_eq!(
+        recovery(journal.phase().unwrap()),
+        Recovery::RestoreSnapshot
+    );
+    assert_eq!(
+        journal.advance(Event::RestoreVerified).unwrap(),
+        Phase::Restored
+    );
+}
+
+#[test]
+fn conflicts_locks_and_invalid_storage_fail_closed() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("journal");
+    ensure_owner_protected_directory(&directory).unwrap();
+    assert!(matches!(
+        Journal::create(&directory, "", "0.1.29"),
+        Err(JournalError::InvalidJournal)
+    ));
+    assert!(matches!(
+        Journal::open(&directory, "0.1.28", "0.1.29"),
+        Err(JournalError::InvalidJournal)
+    ));
+    assert!(!directory.join("upgrade.sqlite3").exists());
+    let journal = Journal::create(&directory, "0.1.28", "0.1.29").unwrap();
+    assert!(matches!(
+        Journal::open(&directory, "0.1.28", "0.1.29"),
+        Err(JournalError::Locked)
+    ));
+    drop(journal);
+    assert!(matches!(
+        Journal::create(&directory, "0.1.28", "0.1.29"),
+        Err(JournalError::OperationConflict)
+    ));
+    assert!(matches!(
+        Journal::open(&directory, "0.1.28", "0.1.30"),
+        Err(JournalError::OperationConflict)
+    ));
+    let connection = Connection::open(directory.join("upgrade.sqlite3")).unwrap();
+    connection.pragma_update(None, "user_version", 99).unwrap();
+    drop(connection);
+    assert!(matches!(
+        Journal::open(&directory, "0.1.28", "0.1.29"),
+        Err(JournalError::InvalidJournal)
+    ));
+    assert!(matches!(
+        Journal::create(&root.path().join("missing"), "0.1.28", "0.1.29"),
+        Err(JournalError::StorageUnavailable)
+    ));
+}

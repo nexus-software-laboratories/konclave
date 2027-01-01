@@ -522,6 +522,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "KonclaveUpgradeJournal"
+version = "0.1.35"
+dependencies = [
+ "KonclaveSecretStorage",
+ "fs4",
+ "rusqlite",
+ "tempfile",
+ "thiserror 2.0.20",
+]
+
+[[package]]
 name = "KonclaveUserPresence"
 version = "0.1.35"
 dependencies = [

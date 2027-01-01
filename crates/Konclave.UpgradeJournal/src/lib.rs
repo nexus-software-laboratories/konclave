@@ -1,0 +1,351 @@
+//! Durable decisions for an offline installation upgrade.
+
+use std::fs::File;
+use std::path::Path;
+
+use KonclaveSecretStorage::{open_or_create_owner_protected_file, open_owner_protected_file};
+use fs4::{FileExt, TryLockError};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use thiserror::Error;
+
+/// A durable upgrade boundary.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(i64)]
+pub enum Phase {
+    /// No state has been changed.
+    Planned = 1,
+    /// The source service has stopped.
+    Quiesced = 2,
+    /// A recovery point has been verified.
+    BackedUp = 3,
+    /// Migration may have changed state.
+    Migrating = 4,
+    /// Offline migration has been verified.
+    Migrated = 5,
+    /// The target may have become operational.
+    Activating = 6,
+    /// The target has been verified.
+    Committed = 7,
+    /// A pre-activation recovery point is being restored.
+    Restoring = 8,
+    /// The recovery point has been restored.
+    Restored = 9,
+    /// The operation ended before migration began.
+    Cancelled = 10,
+}
+
+impl TryFrom<i64> for Phase {
+    type Error = JournalError;
+
+    fn try_from(value: i64) -> Result<Self, Self::Error> {
+        match value {
+            1 => Ok(Self::Planned),
+            2 => Ok(Self::Quiesced),
+            3 => Ok(Self::BackedUp),
+            4 => Ok(Self::Migrating),
+            5 => Ok(Self::Migrated),
+            6 => Ok(Self::Activating),
+            7 => Ok(Self::Committed),
+            8 => Ok(Self::Restoring),
+            9 => Ok(Self::Restored),
+            10 => Ok(Self::Cancelled),
+            _ => Err(JournalError::InvalidJournal),
+        }
+    }
+}
+
+/// An event whose prerequisites have already been established by the caller.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Event {
+    /// Source supervision is stopped.
+    ServiceStopped,
+    /// The coordinated recovery point is verified.
+    SnapshotVerified,
+    /// Offline migration is about to begin.
+    StartMigration,
+    /// Offline migration is verified.
+    MigrationVerified,
+    /// Target activation is about to begin.
+    StartActivation,
+    /// Target activation is verified.
+    ActivationVerified,
+    /// Restoration is about to begin.
+    StartRestore,
+    /// Restoration is verified.
+    RestoreVerified,
+    /// Cancel before migration.
+    Cancel,
+}
+
+/// The permitted recovery direction for a persisted phase.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Recovery {
+    /// Resume the source without restoring migrated state.
+    ResumeSource,
+    /// Restore the verified pre-activation recovery point.
+    RestoreSnapshot,
+    /// Resume the target or remain stopped.
+    ResumeTarget,
+}
+
+/// Returns the recovery direction for a persisted phase.
+#[must_use]
+pub const fn recovery(phase: Phase) -> Recovery {
+    match phase {
+        Phase::Planned | Phase::Quiesced | Phase::BackedUp | Phase::Restored | Phase::Cancelled => {
+            Recovery::ResumeSource
+        }
+        Phase::Migrating | Phase::Migrated | Phase::Restoring => Recovery::RestoreSnapshot,
+        Phase::Activating | Phase::Committed => Recovery::ResumeTarget,
+    }
+}
+
+/// Resolves one legal transition without touching storage.
+///
+/// # Errors
+///
+/// Returns [`JournalError::InvalidTransition`] when the event is not valid for the phase.
+pub const fn transition(phase: Phase, event: Event) -> Result<Phase, JournalError> {
+    match (phase, event) {
+        (Phase::Planned, Event::ServiceStopped) => Ok(Phase::Quiesced),
+        (Phase::Quiesced, Event::SnapshotVerified) => Ok(Phase::BackedUp),
+        (Phase::BackedUp, Event::StartMigration) => Ok(Phase::Migrating),
+        (Phase::Migrating, Event::MigrationVerified) => Ok(Phase::Migrated),
+        (Phase::Migrated, Event::StartActivation) => Ok(Phase::Activating),
+        (Phase::Activating, Event::ActivationVerified) => Ok(Phase::Committed),
+        (Phase::Migrating | Phase::Migrated, Event::StartRestore) => Ok(Phase::Restoring),
+        (Phase::Restoring, Event::RestoreVerified) => Ok(Phase::Restored),
+        (Phase::Planned | Phase::Quiesced | Phase::BackedUp, Event::Cancel) => Ok(Phase::Cancelled),
+        _ => Err(JournalError::InvalidTransition),
+    }
+}
+
+/// A finite journal failure.
+#[derive(Debug, Error)]
+pub enum JournalError {
+    /// The requested transition is not permitted.
+    #[error("upgrade.invalid_transition")]
+    InvalidTransition,
+    /// The operation metadata or stored journal is invalid.
+    #[error("upgrade.invalid_journal")]
+    InvalidJournal,
+    /// A different operation already owns this journal.
+    #[error("upgrade.operation_conflict")]
+    OperationConflict,
+    /// Another process owns the journal lock.
+    #[error("upgrade.locked")]
+    Locked,
+    /// Owner-protected storage or SQLite is unavailable.
+    #[error("upgrade.storage_unavailable")]
+    StorageUnavailable,
+}
+
+/// An exclusively locked, owner-protected journal for one upgrade operation.
+///
+/// The caller must separately quiesce the service, own every affected profile,
+/// and establish and verify recovery points before recording the corresponding
+/// events. This type does not itself migrate or restore a profile.
+pub struct Journal {
+    connection: Connection,
+    _lock: File,
+}
+
+impl Journal {
+    /// Creates a journal for a new operation.
+    ///
+    /// `directory` must already be an owner-protected directory. The operation
+    /// versions must differ. An existing journal is never replaced.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid metadata, an existing conflicting operation,
+    /// lock contention, unsafe storage, or a SQLite failure.
+    pub fn create(
+        directory: &Path,
+        source_version: &str,
+        target_version: &str,
+    ) -> Result<Self, JournalError> {
+        Self::open_inner(directory, source_version, target_version, true)
+    }
+
+    /// Opens an existing journal for the exact operation.
+    ///
+    /// This does not create a replacement if the journal is missing or incomplete.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for missing or invalid storage, lock contention, or
+    /// operation metadata that does not match the stored journal.
+    pub fn open(
+        directory: &Path,
+        source_version: &str,
+        target_version: &str,
+    ) -> Result<Self, JournalError> {
+        Self::open_inner(directory, source_version, target_version, false)
+    }
+
+    fn open_inner(
+        directory: &Path,
+        source_version: &str,
+        target_version: &str,
+        create: bool,
+    ) -> Result<Self, JournalError> {
+        if !valid_version(source_version)
+            || !valid_version(target_version)
+            || source_version == target_version
+        {
+            return Err(JournalError::InvalidJournal);
+        }
+        let lock = open_or_create_owner_protected_file(&directory.join("upgrade.lock"))
+            .map_err(|_| JournalError::StorageUnavailable)?;
+        match FileExt::try_lock(&lock) {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Err(JournalError::Locked),
+            Err(TryLockError::Error(_)) => return Err(JournalError::StorageUnavailable),
+        }
+        let path = directory.join("upgrade.sqlite3");
+        if create {
+            match std::fs::symlink_metadata(&path) {
+                Ok(_) => return Err(JournalError::OperationConflict),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err(JournalError::StorageUnavailable),
+            }
+            drop(
+                open_or_create_owner_protected_file(&path)
+                    .map_err(|_| JournalError::StorageUnavailable)?,
+            );
+        } else {
+            drop(open_owner_protected_file(&path).map_err(|_| JournalError::InvalidJournal)?);
+        }
+        let mut connection = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .map_err(|_| JournalError::StorageUnavailable)?;
+        connection
+            .pragma_update(None, "journal_mode", "DELETE")
+            .map_err(|_| JournalError::StorageUnavailable)?;
+        connection
+            .pragma_update(None, "synchronous", "EXTRA")
+            .map_err(|_| JournalError::StorageUnavailable)?;
+        let version: u32 = connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|_| JournalError::InvalidJournal)?;
+        if version == 0 && create {
+            let count: i64 = connection
+                .query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|_| JournalError::InvalidJournal)?;
+            if count != 0 {
+                return Err(JournalError::InvalidJournal);
+            }
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|_| JournalError::StorageUnavailable)?;
+            transaction
+                .execute_batch(
+                    "CREATE TABLE upgrade_journal (
+                        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                        source TEXT NOT NULL CHECK (length(source) BETWEEN 1 AND 64),
+                        target TEXT NOT NULL CHECK (length(target) BETWEEN 1 AND 64),
+                        phase INTEGER NOT NULL CHECK (phase BETWEEN 1 AND 10)
+                    );
+                    PRAGMA user_version = 1;",
+                )
+                .map_err(|_| JournalError::StorageUnavailable)?;
+            transaction
+                .execute(
+                    "INSERT INTO upgrade_journal VALUES (1, ?1, ?2, ?3)",
+                    params![source_version, target_version, Phase::Planned as i64],
+                )
+                .map_err(|_| JournalError::StorageUnavailable)?;
+            transaction
+                .commit()
+                .map_err(|_| JournalError::StorageUnavailable)?;
+        } else if version != 1 {
+            return Err(JournalError::InvalidJournal);
+        }
+        drop(open_owner_protected_file(&path).map_err(|_| JournalError::StorageUnavailable)?);
+        let record: Option<(String, String, i64)> = connection
+            .query_row(
+                "SELECT source, target, phase FROM upgrade_journal
+                 WHERE singleton = 1 AND length(source) <= 64 AND length(target) <= 64",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(|_| JournalError::InvalidJournal)?;
+        let (source, target, phase) = record.ok_or(JournalError::InvalidJournal)?;
+        if source != source_version || target != target_version {
+            return Err(JournalError::OperationConflict);
+        }
+        Phase::try_from(phase)?;
+        Ok(Self {
+            connection,
+            _lock: lock,
+        })
+    }
+
+    /// Reads the last committed phase.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the record is missing, invalid, or unreadable.
+    pub fn phase(&self) -> Result<Phase, JournalError> {
+        let value: i64 = self
+            .connection
+            .query_row(
+                "SELECT phase FROM upgrade_journal WHERE singleton = 1",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|_| JournalError::InvalidJournal)?;
+        Phase::try_from(value)
+    }
+
+    /// Commits the next phase before the caller performs its associated action.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid transition or a failed commit. After a
+    /// storage failure, drop and reopen the journal before deciding recovery;
+    /// the failed commit may nevertheless have reached storage.
+    pub fn advance(&mut self, event: Event) -> Result<Phase, JournalError> {
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| JournalError::StorageUnavailable)?;
+        let value: i64 = transaction
+            .query_row(
+                "SELECT phase FROM upgrade_journal WHERE singleton = 1",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|_| JournalError::InvalidJournal)?;
+        let next = transition(Phase::try_from(value)?, event)?;
+        let changed = transaction
+            .execute(
+                "UPDATE upgrade_journal SET phase = ?1 WHERE singleton = 1 AND phase = ?2",
+                params![next as i64, value],
+            )
+            .map_err(|_| JournalError::StorageUnavailable)?;
+        if changed != 1 {
+            return Err(JournalError::InvalidJournal);
+        }
+        transaction
+            .commit()
+            .map_err(|_| JournalError::StorageUnavailable)?;
+        Ok(next)
+    }
+}
+
+fn valid_version(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'+'))
+}
+
+#[cfg(test)]
+mod tests;
