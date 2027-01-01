@@ -126,6 +126,7 @@ async function exercise() {
     stage = 'history';
     for (const client of [alice, bob]) {
       const pending = phase === 'prepare-upgrade' && client === bob;
+      if (phase === 'prepare-upgrade') stage = pending ? 'pending-history' : 'sent-history';
       if (!pending) await client.request('sync_messages', { conversation_id });
       const history = await client.request('read_messages', { conversation_id, limit: 10 });
       check(history.messages.length === (pending ? 0 : finishing ? 2 : 1));
