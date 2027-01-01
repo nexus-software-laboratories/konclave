@@ -437,17 +437,32 @@ try {
             DestinationState = $relayState
             Count = 17
         }
-        $before = Invoke-InstalledRelayProbe -Phase 'prepare-upgrade' @probe
-        $updated = Invoke-Installer -Installer $installer -Arguments @{
-            Action = 'Update'
-            ReleaseDirectory = $candidateRelease
-            DataRoot = $dataRoot
+        $grantProbe = Start-GrantReconnectProbe -InstallRoot $managerInstallRoot -DataRoot $dataRoot
+        try {
+            $before = Invoke-InstalledRelayProbe -Phase 'prepare-upgrade' @probe
+            $updated = Invoke-Installer -Installer $installer -Arguments @{
+                Action = 'Update'
+                ReleaseDirectory = $candidateRelease
+                DataRoot = $dataRoot
+            }
+            Assert-InstallerAction -Result $updated -Action Update -Version $candidateVersion
+            $managerInstallRoot = [string]$updated.installRoot
+            $probe.InstallRoot = $managerInstallRoot
+            $grantProbe.StandardInput.WriteLine('verify')
+            Receive-GrantReconnectSignal -Process $grantProbe -Expected 'verified'
+            if ((Invoke-InstalledRelayProbe -Phase 'finish-upgrade' @probe) -cne $before) {
+                throw 'Upgrade changed the profile identities, conversation, or relay principals.'
+            }
+            $grantProbe.StandardInput.WriteLine('stop')
+            $grantProbe.StandardInput.Close()
+            Receive-GrantReconnectSignal -Process $grantProbe -Expected 'retired'
+            $grantProbe.WaitForExit()
+            if ($grantProbe.ExitCode -ne 0) {
+                throw 'Grant reconnect probe exited unsuccessfully.'
+            }
         }
-        Assert-InstallerAction -Result $updated -Action Update -Version $candidateVersion
-        $managerInstallRoot = [string]$updated.installRoot
-        $probe.InstallRoot = $managerInstallRoot
-        if ((Invoke-InstalledRelayProbe -Phase 'finish-upgrade' @probe) -cne $before) {
-            throw 'Upgrade changed the profile identities, conversation, or relay principals.'
+        finally {
+            Stop-GrantReconnectProbe -Process $grantProbe
         }
         $uninstalled = Invoke-Installer $installer @{ Action = 'Uninstall'; DataRoot = $dataRoot }
         Assert-InstallerAction $uninstalled Uninstalled $candidateVersion

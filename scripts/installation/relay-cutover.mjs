@@ -130,10 +130,6 @@ async function exercise() {
       const retainedProfile = 'session-000000000000000000000002';
       await clients[2].retire();
       clients[2] = null;
-      if (preparing) {
-        const retained = await connectInstalledService(environment, moduleDir, retainedProfile);
-        retained.close();
-      }
       grant = retainedGrant(data, retainedProfile);
       let denied = false;
       try {

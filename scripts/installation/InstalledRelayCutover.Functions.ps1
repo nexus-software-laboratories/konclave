@@ -1,5 +1,56 @@
 #Requires -Version 7.4
 
+function Receive-GrantReconnectSignal {
+    param(
+        [Diagnostics.Process]$Process,
+        [string]$Expected
+    )
+
+    $line = $Process.StandardOutput.ReadLineAsync().WaitAsync(
+        [TimeSpan]::FromMinutes(4)
+    ).GetAwaiter().GetResult()
+    if ($line -cne $Expected) {
+        throw "Grant reconnect probe failed while waiting for $Expected."
+    }
+}
+
+function Stop-GrantReconnectProbe {
+    param([Diagnostics.Process]$Process)
+
+    if ($null -eq $Process) {
+        return
+    }
+    if (-not $Process.HasExited) {
+        Stop-Process -Id $Process.Id -ErrorAction Stop
+        $Process.WaitForExit()
+    }
+    $Process.Dispose()
+}
+
+function Start-GrantReconnectProbe {
+    param([string]$InstallRoot, [string]$DataRoot)
+
+    $start = [Diagnostics.ProcessStartInfo]::new()
+    $start.FileName = (Get-Command node -CommandType Application).Source
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    [void]$start.ArgumentList.Add((Join-Path $PSScriptRoot 'grant-reconnect.mjs'))
+    [void]$start.ArgumentList.Add($InstallRoot)
+    [void]$start.ArgumentList.Add($DataRoot)
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        Receive-GrantReconnectSignal -Process $process -Expected 'ready'
+        return $process
+    }
+    catch {
+        Stop-GrantReconnectProbe -Process $process
+        throw
+    }
+}
+
 function Invoke-InstalledRelayProbe {
     param(
         [string]$Phase,
