@@ -122,6 +122,25 @@ fn committed_phases_survive_reopen_and_activation_forbids_restore() {
     assert_eq!(journal.phase().unwrap(), Phase::Activating);
 }
 
+#[cfg(unix)]
+#[test]
+fn owner_protected_journal_accepts_a_symlinked_ancestor() {
+    let root = tempfile::tempdir().unwrap();
+    let real = root.path().join("real");
+    ensure_owner_protected_directory(&real).unwrap();
+    let directory = real.join("journal");
+    ensure_owner_protected_directory(&directory).unwrap();
+    let alias = root.path().join("alias");
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+    let aliased_directory = alias.join("journal");
+    let journal =
+        Journal::create(&aliased_directory, release("0.1.28"), release("0.1.29")).unwrap();
+    assert_eq!(journal.phase().unwrap(), Phase::Planned);
+    drop(journal);
+    let journal = Journal::open(&aliased_directory, release("0.1.28"), release("0.1.29")).unwrap();
+    assert_eq!(journal.phase().unwrap(), Phase::Planned);
+}
+
 #[test]
 fn interrupted_restore_remains_retryable_after_reopen() {
     let root = tempfile::tempdir().unwrap();
