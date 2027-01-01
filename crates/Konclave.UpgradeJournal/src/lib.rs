@@ -193,7 +193,8 @@ impl Journal {
     /// Creates a journal for a new operation.
     ///
     /// `directory` must already be an owner-protected directory. The operation
-    /// versions must differ and the platform targets must match. An existing
+    /// versions must differ and the platform targets must match. The caller
+    /// supplies the fingerprint of the verified installation. An existing
     /// journal is never replaced.
     ///
     /// # Errors
@@ -201,30 +202,35 @@ impl Journal {
     /// Returns an error for invalid metadata, an existing conflicting operation,
     /// lock contention, unsafe storage, or a SQLite failure.
     pub fn create(
+        installation_fingerprint: &[u8; 32],
         directory: &Path,
         source: Release<'_>,
         target: Release<'_>,
     ) -> Result<Self, JournalError> {
-        Self::open_inner(directory, source, target, true)
+        Self::open_inner(installation_fingerprint, directory, source, target, true)
     }
 
     /// Opens an existing journal for the exact operation.
     ///
-    /// This does not create a replacement if the journal is missing or incomplete.
+    /// The installation fingerprint and releases must match the original
+    /// operation. This does not create a replacement if the journal is missing
+    /// or incomplete.
     ///
     /// # Errors
     ///
     /// Returns an error for missing or invalid storage, lock contention, or
     /// operation metadata that does not match the stored journal.
     pub fn open(
+        installation_fingerprint: &[u8; 32],
         directory: &Path,
         source: Release<'_>,
         target: Release<'_>,
     ) -> Result<Self, JournalError> {
-        Self::open_inner(directory, source, target, false)
+        Self::open_inner(installation_fingerprint, directory, source, target, false)
     }
 
     fn open_inner(
+        installation_fingerprint: &[u8; 32],
         directory: &Path,
         source: Release<'_>,
         target: Release<'_>,
@@ -327,6 +333,7 @@ impl Journal {
                 .execute_batch(
                     "CREATE TABLE upgrade_journal (
                         singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                        installation_fingerprint BLOB NOT NULL CHECK (length(installation_fingerprint) = 32),
                         source_version TEXT NOT NULL CHECK (length(source_version) BETWEEN 1 AND 64),
                         source_digest BLOB NOT NULL CHECK (length(source_digest) = 32),
                         target_version TEXT NOT NULL CHECK (length(target_version) BETWEEN 1 AND 64),
@@ -334,13 +341,14 @@ impl Journal {
                         platform TEXT NOT NULL CHECK (length(platform) BETWEEN 1 AND 128),
                         phase INTEGER NOT NULL CHECK (phase BETWEEN 1 AND 10)
                     );
-                    PRAGMA user_version = 1;",
+                    PRAGMA user_version = 2;",
                 )
                 .map_err(|_| JournalError::StorageUnavailable)?;
             transaction
                 .execute(
-                    "INSERT INTO upgrade_journal VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)",
+                    "INSERT INTO upgrade_journal VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                     params![
+                        installation_fingerprint.as_slice(),
                         source.version,
                         source.artifact_sha256.as_slice(),
                         target.version,
@@ -353,16 +361,18 @@ impl Journal {
             transaction
                 .commit()
                 .map_err(|_| JournalError::StorageUnavailable)?;
-        } else if version != 1 {
+        } else if version != 2 {
             return Err(JournalError::InvalidJournal);
         }
         drop(open_owner_protected_file(&path).map_err(|_| JournalError::StorageUnavailable)?);
         let record: Option<(i64, bool)> = connection
             .query_row(
-                "SELECT phase, source_version = ?1 AND source_digest = ?2
-                    AND target_version = ?3 AND target_digest = ?4 AND platform = ?5
+                "SELECT phase, installation_fingerprint = ?1
+                    AND source_version = ?2 AND source_digest = ?3
+                    AND target_version = ?4 AND target_digest = ?5 AND platform = ?6
                  FROM upgrade_journal WHERE singleton = 1",
                 params![
+                    installation_fingerprint.as_slice(),
                     source.version,
                     source.artifact_sha256.as_slice(),
                     target.version,
