@@ -37,6 +37,8 @@ mod pairing_service;
 mod pairing_supervisor;
 #[allow(dead_code)]
 mod persistence;
+#[cfg(all(feature = "rust-service-mcp", feature = "rust-service-sqlite"))]
+mod profile_inventory;
 mod profile_lifecycle;
 mod profile_runtime;
 #[allow(dead_code)]
