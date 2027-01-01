@@ -272,6 +272,32 @@ fn snapshot_refuses_uncommitted_source_and_existing_destination() {
 }
 
 #[test]
+fn snapshot_reports_source_lock_contention() {
+    let root = tempfile::tempdir().unwrap();
+    let source_path = root.path().join("source.sqlite3");
+    let mut source = Connection::open(&source_path).unwrap();
+    source
+        .execute_batch("CREATE TABLE messages (body TEXT);")
+        .unwrap();
+    source.busy_timeout(std::time::Duration::ZERO).unwrap();
+    let writer = Connection::open(&source_path).unwrap();
+    writer
+        .execute_batch("BEGIN EXCLUSIVE; INSERT INTO messages VALUES ('uncommitted');")
+        .unwrap();
+    let directory = root.path().join("recovery");
+    ensure_owner_protected_directory(&directory).unwrap();
+    assert!(matches!(
+        create_database_snapshot(&mut source, &directory),
+        Err(SnapshotError::Busy)
+    ));
+    writer.execute_batch("ROLLBACK;").unwrap();
+    assert!(matches!(
+        create_database_snapshot(&mut source, &directory),
+        Err(SnapshotError::DestinationExists)
+    ));
+}
+
+#[test]
 fn snapshot_does_not_replace_output_after_sqlite_failure() {
     let root = tempfile::tempdir().unwrap();
     let source_path = root.path().join("invalid.sqlite3");
