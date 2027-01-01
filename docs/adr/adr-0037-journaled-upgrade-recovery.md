@@ -39,6 +39,10 @@ defense, portable key export, or transfer of relay history.
 - The existing owner-only installer text writer replaces files by rename, but
   does not explicitly flush file and directory updates to durable storage. Its
   current contract alone does not establish a crash-durable journal.
+- SQLite configuration and process-restart tests alone do not establish that
+  filesystem metadata survives power loss on every supported platform. In
+  particular, Windows directory persistence requires separate qualification
+  before a journal can authorize activation.
 - The profile store opens under an exclusive profile lock and can migrate on open.
   The application and MLS databases are separate. The authorization database has
   its own schema and transactional migration.

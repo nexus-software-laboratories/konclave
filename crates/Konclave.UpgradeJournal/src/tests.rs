@@ -222,6 +222,36 @@ fn failed_sqlite_write_does_not_report_a_transition() {
 }
 
 #[test]
+fn journal_lock_excludes_another_process() {
+    const DIRECTORY: &str = "KONCLAVE_UPGRADE_JOURNAL_LOCK_TEST_DIRECTORY";
+    if let Some(directory) = std::env::var_os(DIRECTORY) {
+        assert!(matches!(
+            Journal::open(
+                std::path::Path::new(&directory),
+                release("0.1.28"),
+                release("0.1.29")
+            ),
+            Err(JournalError::Locked)
+        ));
+        return;
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("journal");
+    ensure_owner_protected_directory(&directory).unwrap();
+    let journal = Journal::create(&directory, release("0.1.28"), release("0.1.29")).unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--exact")
+        .arg("tests::journal_lock_excludes_another_process")
+        .env(DIRECTORY, &directory)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    drop(journal);
+    assert!(Journal::open(&directory, release("0.1.28"), release("0.1.29")).is_ok());
+}
+
+#[test]
 fn conflicts_locks_and_invalid_storage_fail_closed() {
     let root = tempfile::tempdir().unwrap();
     let directory = root.path().join("journal");

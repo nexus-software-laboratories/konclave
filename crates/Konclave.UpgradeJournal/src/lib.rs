@@ -1,4 +1,8 @@
-//! Durable decisions for an offline installation upgrade.
+//! Persisted decisions for an offline installation upgrade.
+//!
+//! SQLite's durability depends on its VFS and the underlying filesystem.
+//! Process-interruption tests do not establish power-loss durability; callers
+//! must qualify that boundary before relying on it for activation.
 
 #![allow(
     non_snake_case,
@@ -14,7 +18,7 @@ use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use thiserror::Error;
 
-/// A durable upgrade boundary.
+/// A persisted upgrade boundary.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(i64)]
 pub enum Phase {
@@ -164,7 +168,8 @@ pub struct Release<'a> {
 ///
 /// The caller must separately quiesce the service, own every affected profile,
 /// and establish and verify recovery points before recording the corresponding
-/// events. This type does not itself migrate or restore a profile.
+/// events. This type does not itself migrate or restore a profile, or establish
+/// that the operating system and filesystem honor the required sync semantics.
 pub struct Journal {
     connection: Connection,
     _lock: File,
