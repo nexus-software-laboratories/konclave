@@ -93,8 +93,8 @@ across the service switch, reconnects, and obtains the same device identity whil
 its original active grant remains unchanged. A fourth scenario stops the installer
 after the v0.1.35 candidate serves populated profiles and performs message operations,
 but before installation state is published. It then checks that reinstalling the
-recorded source is refused and verifies the candidate's exact retries. This is
-process-interruption characterization, not journaled recovery. These scenarios are
+recorded source is refused, restarts the candidate, and verifies its exact retries.
+This is process-interruption characterization, not journaled recovery. These scenarios are
 not a supported-version matrix and do not prove safe rollback, native key-custody
 conversion, independent-start prevention, or power-loss durability. The three
 healthy scenarios passed in

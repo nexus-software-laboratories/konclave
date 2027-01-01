@@ -575,6 +575,9 @@ try {
                 ) {
                     throw 'Interrupted upgrade changed candidate supervision.'
                 }
+                & $manager -Action Stop -InstallRoot $managerInstallRoot -ConfigPath $managerConfig
+                & $manager -Action Start -InstallRoot $managerInstallRoot -ConfigPath $managerConfig
+                [void](Wait-InstalledRuntimeHealth -InstallRoot $managerInstallRoot -Paths $paths)
             }
             else {
                 $updated = Invoke-Installer -Installer $installer -Arguments @{
@@ -619,7 +622,7 @@ try {
         }
         $managerInstallRoot = $null
         if ($InterruptAfterHealth) {
-            Write-Output 'Interrupted populated upgrade retained target supervision and refused the recorded source.'
+            Write-Output 'Interrupted populated upgrade restarted the target and refused the recorded source.'
         }
         else {
             Write-Output 'Populated upgrade preserved identities, authorization, conversation, pending delivery, and exact retry.'
