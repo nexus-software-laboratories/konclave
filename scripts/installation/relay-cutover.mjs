@@ -107,6 +107,15 @@ async function exercise() {
     check(conversation_ids.length === 1);
     const [conversation_id] = conversation_ids;
     const messages = ['before relay cutover', 'after relay cutover'];
+    const verifyPendingDelivery = async () => {
+      stage = 'pending-delivery';
+      const delivery = await bob.request('get_message_delivery_status', {
+        conversation_id,
+        message_id: '01'.repeat(16),
+      });
+      check(delivery.message_status === 'awaiting_harness_delivery');
+    };
+    if (phase === 'finish-upgrade') await verifyPendingDelivery();
     if (phase !== 'restored') {
       stage = 'send';
       if (phase === 'finish-upgrade') {
@@ -125,11 +134,9 @@ async function exercise() {
     }
     stage = 'history';
     for (const client of [alice, bob]) {
-      const pending = phase === 'prepare-upgrade' && client === bob;
-      if (phase === 'prepare-upgrade') stage = pending ? 'pending-history' : 'sent-history';
-      if (!pending) await client.request('sync_messages', { conversation_id });
+      await client.request('sync_messages', { conversation_id });
       const history = await client.request('read_messages', { conversation_id, limit: 10 });
-      check(history.messages.length === (pending ? 0 : finishing ? 2 : 1));
+      check(history.messages.length === (finishing ? 2 : 1));
       for (const [index, text] of messages.slice(0, history.messages.length).entries()) {
         check(
           history.messages.filter(
@@ -141,6 +148,7 @@ async function exercise() {
         );
       }
     }
+    if (phase === 'prepare-upgrade') await verifyPendingDelivery();
     stage = 'principals';
     return JSON.stringify([
       devices,
