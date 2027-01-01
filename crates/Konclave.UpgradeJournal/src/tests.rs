@@ -124,6 +124,21 @@ fn committed_phases_survive_reopen_and_activation_forbids_restore() {
 
 #[cfg(unix)]
 #[test]
+fn dropped_journal_releases_lock_even_with_a_duplicated_descriptor() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("journal");
+    ensure_owner_protected_directory(&directory).unwrap();
+    let journal = Journal::create(&directory, release("0.1.28"), release("0.1.29")).unwrap();
+    let duplicate = journal._lock.try_clone().unwrap();
+    drop(journal);
+
+    let reopened = Journal::open(&directory, release("0.1.28"), release("0.1.29")).unwrap();
+    assert_eq!(reopened.phase().unwrap(), Phase::Planned);
+    drop(duplicate);
+}
+
+#[cfg(unix)]
+#[test]
 fn owner_protected_journal_accepts_a_symlinked_ancestor() {
     let root = tempfile::tempdir().unwrap();
     let real = root.path().join("real");
