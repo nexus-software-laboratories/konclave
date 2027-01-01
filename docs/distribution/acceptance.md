@@ -74,13 +74,24 @@ boundary. Harness-facing artifact publication remains a separate adapter concern
 acceptance step fabricates an A2A task artifact that the packaged target did not
 publish.
 
-Because this is the first packaged prerelease, no earlier release exists for a
-cross-version schema migration. The job covers replacement-install mechanics by
-restarting a durable profile through a second clean extraction. It covers the
+The clean-install job does not test a cross-version schema migration: it restarts a
+durable profile through a second extraction of the same candidate. It covers the
 documented archive uninstall path by removing both installation roots while
 confirming the separate profile state remains. The focused UserPresence component
 gate separately constructs an exact authorization-store schema-1 database and proves
 its transactional schema-2 migration preserves live state.
+
+The dispatchable `Populated upgrade characterization` runs the source installer on
+hosted Windows with immutable release pairs v0.1.28 to v0.1.29, v0.1.28 to v0.1.35,
+and v0.1.34 to v0.1.35, using externally supplied profile wrapping keys. The first
+two pairs cross a profile schema boundary. The fixture checks retained identities,
+a suspended-profile authorization boundary, conversation history, a pending local
+delivery notification, and an exact send retry without duplicate history. These
+are healthy-path observations, not a supported-version matrix: they do not prove
+interrupted recovery, safe rollback, native key-custody conversion, or power-loss
+durability. All three scenarios passed in
+[this hosted run](https://github.com/nexus-software-laboratories/konclave/actions/runs/53195981849)
+at revision `21371d651ef1daedd526531753eb51efd4477aa8`.
 
 ## Proprietary Copilot boundary
 
