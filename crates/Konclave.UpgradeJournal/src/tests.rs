@@ -476,6 +476,82 @@ fn restore_reports_destination_lock_without_overwriting_state() {
 }
 
 #[test]
+fn interrupted_multi_database_restore_can_repeat_before_completion() {
+    const DIRECTORY: &str = "KONCLAVE_UPGRADE_RESTORE_TEST_DIRECTORY";
+    if let Some(directory) = std::env::var_os(DIRECTORY) {
+        let directory = std::path::Path::new(&directory);
+        let mut journal = Journal::open(
+            &directory.join("journal"),
+            release("0.1.28"),
+            release("0.1.29"),
+        )
+        .unwrap();
+        let mut snapshot =
+            Connection::open(directory.join("first").join("snapshot.sqlite3")).unwrap();
+        let mut destination = Connection::open(directory.join("first.sqlite")).unwrap();
+        restore_database_snapshot(&mut journal, &mut snapshot, &mut destination).unwrap();
+        std::process::exit(0);
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let journal_directory = root.path().join("journal");
+    ensure_owner_protected_directory(&journal_directory).unwrap();
+    let mut journal =
+        Journal::create(&journal_directory, release("0.1.28"), release("0.1.29")).unwrap();
+    for name in ["first", "second"] {
+        let snapshot_directory = root.path().join(name);
+        ensure_owner_protected_directory(&snapshot_directory).unwrap();
+        let mut destination = Connection::open(root.path().join(format!("{name}.sqlite"))).unwrap();
+        destination
+            .execute_batch("CREATE TABLE state (value INTEGER); INSERT INTO state VALUES (1);")
+            .unwrap();
+        create_database_snapshot(&mut destination, &snapshot_directory).unwrap();
+        destination
+            .execute_batch("UPDATE state SET value = 2;")
+            .unwrap();
+    }
+    for event in [
+        Event::ServiceStopped,
+        Event::SnapshotVerified,
+        Event::StartMigration,
+        Event::StartRestore,
+    ] {
+        journal.advance(event).unwrap();
+    }
+    drop(journal);
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--exact")
+        .arg("tests::interrupted_multi_database_restore_can_repeat_before_completion")
+        .env(DIRECTORY, root.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let mut journal =
+        Journal::open(&journal_directory, release("0.1.28"), release("0.1.29")).unwrap();
+    assert_eq!(journal.phase().unwrap(), Phase::Restoring);
+    for (name, before) in [("first", 1), ("second", 2)] {
+        let mut destination = Connection::open(root.path().join(format!("{name}.sqlite"))).unwrap();
+        assert_eq!(
+            destination
+                .query_row("SELECT value FROM state", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            before
+        );
+        let mut snapshot =
+            Connection::open(root.path().join(name).join("snapshot.sqlite3")).unwrap();
+        restore_database_snapshot(&mut journal, &mut snapshot, &mut destination).unwrap();
+        assert_eq!(
+            destination
+                .query_row("SELECT value FROM state", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+    }
+    journal.advance(Event::RestoreVerified).unwrap();
+}
+
+#[test]
 fn committed_intent_survives_abrupt_exit() {
     const DIRECTORY: &str = "KONCLAVE_UPGRADE_JOURNAL_TEST_DIRECTORY";
     const SCENARIO: &str = "KONCLAVE_UPGRADE_JOURNAL_TEST_SCENARIO";
