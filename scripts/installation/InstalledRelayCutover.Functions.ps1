@@ -52,6 +52,34 @@ function Start-GrantReconnectProbe {
     }
 }
 
+function Get-ReleasedServiceFailure {
+    param([string]$InstallRoot, [string]$ConfigPath)
+
+    $start = [Diagnostics.ProcessStartInfo]::new()
+    $start.FileName = Join-Path $InstallRoot 'bin' 'KonclaveLocalService.exe'
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    [void]$start.ArgumentList.Add('--config')
+    [void]$start.ArgumentList.Add($ConfigPath)
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit(30000)) {
+            throw 'Released service probe did not exit.'
+        }
+        if ($process.ExitCode -eq 0) {
+            throw 'Released service probe unexpectedly succeeded.'
+        }
+        return $stdout.GetAwaiter().GetResult() + $stderr.GetAwaiter().GetResult()
+    }
+    finally {
+        Stop-InstallationProbeProcess -Process $process
+    }
+}
+
 function Test-ReleasedInstallationVersionGuard {
     param([string]$InstallRoot, [string]$DataRoot, [string]$FixtureRoot)
 
@@ -69,34 +97,42 @@ function Test-ReleasedInstallationVersionGuard {
         $json = $record | ConvertTo-Json -Depth 20
         [IO.File]::WriteAllText($path, $json, [Text.UTF8Encoding]::new($false))
         Set-OwnerOnlyFile -Path $path
-        $start = [Diagnostics.ProcessStartInfo]::new()
-        $start.FileName = Join-Path $InstallRoot 'bin' 'KonclaveLocalService.exe'
-        $start.UseShellExecute = $false
-        $start.CreateNoWindow = $true
-        $start.RedirectStandardOutput = $true
-        $start.RedirectStandardError = $true
-        [void]$start.ArgumentList.Add('--config')
-        [void]$start.ArgumentList.Add($path)
-        $process = [Diagnostics.Process]::Start($start)
-        try {
-            $stdout = $process.StandardOutput.ReadToEndAsync()
-            $stderr = $process.StandardError.ReadToEndAsync()
-            if (-not $process.WaitForExit(30000)) {
-                throw 'Released installation version probe did not exit.'
-            }
-            $output = $stdout.GetAwaiter().GetResult() + $stderr.GetAwaiter().GetResult()
-            $expected = if ($schema -eq 2) {
-                'opening durable local authorization state'
-            }
-            else {
-                'reading local-service installation'
-            }
-            if ($process.ExitCode -eq 0 -or -not $output.Contains($expected)) {
-                throw 'Released installation version probe reached an unexpected boundary.'
-            }
+        $output = Get-ReleasedServiceFailure -InstallRoot $InstallRoot -ConfigPath $path
+        $expected = if ($schema -eq 2) {
+            'opening durable local authorization state'
         }
-        finally {
-            Stop-InstallationProbeProcess -Process $process
+        else {
+            'reading local-service installation'
+        }
+        if (-not $output.Contains($expected)) {
+            throw 'Released installation version probe reached an unexpected boundary.'
+        }
+    }
+
+    foreach ($schema in @(2, 3)) {
+        $copyDirectory = Join-Path $FixtureRoot ([Guid]::NewGuid().ToString('N'))
+        [void](Set-OwnerOnlyDirectory -Path $copyDirectory)
+        $configPath = Join-Path $copyDirectory 'installation.json'
+        Copy-Item -LiteralPath $source -Destination $configPath
+        Set-OwnerOnlyFile -Path $configPath
+        $database = Join-Path $copyDirectory 'konclave-local-authorization.sqlite3'
+        [void](Invoke-InstalledRelayProbe `
+            -Phase 'prepare-authorization-guard' `
+            -InstallRoot $InstallRoot `
+            -DataRoot $DataRoot `
+            -SourceState ([string]$schema) `
+            -DestinationState $database `
+            -Count 17)
+        Set-OwnerOnlyFile -Path $database
+        $output = Get-ReleasedServiceFailure -InstallRoot $InstallRoot -ConfigPath $configPath
+        $expected = if ($schema -eq 2) {
+            'local authorization storage installation does not match'
+        }
+        else {
+            'local authorization storage schema is unsupported'
+        }
+        if (-not $output.Contains($expected)) {
+            throw 'Released authorization version probe reached an unexpected boundary.'
         }
     }
 }

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { backup, DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
@@ -100,6 +100,41 @@ async function exercise() {
     stage = 'routes';
     provisionRoutes();
     return 'provisioned';
+  }
+  if (phase === 'prepare-authorization-guard') {
+    stage = 'authorization';
+    const schema = Number(source);
+    check(schema === 2 || schema === 3);
+    const original = new DatabaseSync(
+      join(data, 'service', 'konclave-local-authorization.sqlite3'),
+      { readOnly: true },
+    );
+    try {
+      await backup(original, destination);
+    } finally {
+      original.close();
+    }
+    const copy = new DatabaseSync(destination);
+    try {
+      const meta = copy
+        .prepare(
+          'SELECT schema_version, installation_fingerprint FROM authorization_store_meta WHERE singleton_id = 1',
+        )
+        .get();
+      check(meta.schema_version === 2 && meta.installation_fingerprint.length === 32);
+      const fingerprint = Buffer.from(meta.installation_fingerprint);
+      fingerprint[0] ^= 0xff;
+      check(
+        copy
+          .prepare(
+            'UPDATE authorization_store_meta SET schema_version = ?, installation_fingerprint = ? WHERE singleton_id = 1',
+          )
+          .run(schema, fingerprint).changes === 1,
+      );
+    } finally {
+      copy.close();
+    }
+    return 'prepared';
   }
   check(['prepare', 'restored', 'destination', 'prepare-upgrade', 'finish-upgrade'].includes(phase));
   const preparing = phase === 'prepare' || phase === 'prepare-upgrade';
