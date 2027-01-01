@@ -261,12 +261,13 @@ without establishing compatibility with the current state. This exception handli
 does not provide journaled recovery or protect against an interrupted process or
 power loss.
 
-Repeating `Install` or `Update` for the recorded active version returns
+Before installing or updating a recorded installation, the installer returns
 `installer.recovery_required` if a newer recorded version, an unorderable recorded
-version, or an untracked version-directory entry exists. This conservative check
-can also refuse a harmless reinstall. It does not prevent independent runtime
-starts, older installers, concurrent operations, or a lost filesystem update, and
-its absence is not evidence that recovery is safe.
+version, or an untracked version-directory entry exists and the requested action
+has not already failed validation. This conservative check can also refuse a
+harmless reinstall or update. It does not prevent independent runtime starts,
+older installers, concurrent operations, or a lost filesystem update, and its
+absence is not evidence that recovery is safe.
 
 The installer refuses `Rollback` and refuses an `Update` to a version no newer
 than the recorded active version. It also refuses an update when those versions

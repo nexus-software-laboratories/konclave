@@ -14,9 +14,9 @@
     requires both destructive switches. Errors stop the operation rather than
     creating replacement custody or silently changing authorization policy.
 .PARAMETER Action
-    Defaults to Install. Reinstalling a recorded runtime is refused when a newer
-    or untracked version leaves activation uncertain. Update changes the native
-    version; unqualified downgrades and Rollback are refused. Status inspects
+    Defaults to Install. Starting or changing a recorded runtime is refused when
+    a newer or untracked version leaves activation uncertain. Update changes the
+    native version; unqualified downgrades and Rollback are refused. Status inspects
     installation state.
     PrepareMarketplace is the normal marketplace setup path. ActivatePlugin is
     direct-install compatibility. MigrateRelay uses journaled apply/abort recovery.
@@ -347,7 +347,7 @@ $decision = Resolve-InstallationLifecycle `
     -Action $Action `
     -State $state `
     -Candidate $candidate.record
-if ($decision.kind -ceq 'Verify') {
+if (-not [string]::IsNullOrEmpty([string]$state.activeVersion)) {
     Assert-RecordedRuntimeRestartSafe -Paths $paths -State $state
 }
 $knownCandidate = Find-InstalledVersion `

@@ -300,12 +300,50 @@ try {
     Assert-RuntimeCheckFails {
         Assert-RecordedRuntimeRestartSafe -Paths $paths -State $state
     } 'an untracked candidate while restarting the recorded runtime' 'installer.recovery_required'
+    $laterCandidate = New-InstalledVersionRecord `
+        -Version '0.3.0' `
+        -ArtifactSha256 ('7' * 64) `
+        -SourceCommit ('8' * 40) `
+        -Target 'x86_64-unknown-linux-gnu' `
+        -RootDirectory 'konclave-client-0.3.0-x86_64-unknown-linux-gnu'
+    $installerSource = Get-Content -LiteralPath (
+        Join-Path $PSScriptRoot 'Install-Konclave.ps1'
+    ) -Raw
+    $runtimeImport = ". (Join-Path `$PSScriptRoot 'InstallationRuntime.Functions.ps1')"
+    if (-not $installerSource.Contains($runtimeImport)) {
+        throw 'Installer runtime import is unavailable.'
+    }
+    $testOverrides = @'
+function Get-InstallationPaths { param($DataRoot) return $paths }
+function Initialize-InstallationPaths { param($Paths) }
+function Read-InstallationState { param($Path) return $state }
+function Get-ReleaseInstallationCandidate { param($ReleaseDirectory) return @{ record = $laterCandidate } }
+function Install-ReleaseCandidateFiles { param($Paths, $Candidate) throw 'candidate_install_reached' }
+'@
+    $testInstaller = [scriptblock]::Create($installerSource.Replace($runtimeImport, $testOverrides))
+    Assert-RuntimeCheckFails {
+        & $testInstaller -Action Update -DataRoot $root -ReleaseDirectory 'fixture'
+    } 'an update while a different candidate remains untracked' 'installer.recovery_required'
     $bothVersions = New-InstallationState `
         -ActiveVersion '0.1.0' `
         -Versions @($record, $tarRecord)
     Assert-RuntimeCheckFails {
         Assert-RecordedRuntimeRestartSafe -Paths $paths -State $bothVersions
     } 'a newer recorded candidate while restarting the recorded runtime' 'installer.recovery_required'
+    $savedState = $state
+    try {
+        $state = $bothVersions
+        Assert-RuntimeCheckFails {
+            & $testInstaller -Action Update -DataRoot $root -ReleaseDirectory 'fixture'
+        } 'an update while a newer recorded candidate exists' 'installer.recovery_required'
+        $state = New-InstallationState
+        Assert-RuntimeCheckFails {
+            & $testInstaller -Action Install -DataRoot $root -ReleaseDirectory 'fixture'
+        } 'the fresh-install candidate boundary' 'candidate_install_reached'
+    }
+    finally {
+        $state = $savedState
+    }
     $afterUpdate = New-InstallationState `
         -ActiveVersion '0.2.0' `
         -PreviousVersion '0.1.0' `

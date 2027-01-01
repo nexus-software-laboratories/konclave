@@ -746,25 +746,50 @@ try {
     $paths = Get-InstallationPaths -DataRoot $dataRoot
     $originalState = Read-InstallationState -Path $paths.statePath
     $candidate = Get-ReleaseInstallationCandidate -ReleaseDirectory $candidateRelease
-    $candidateFiles = Install-ReleaseCandidateFiles -Paths $paths -Candidate $candidate
-    if (-not $candidateFiles.created) {
-        throw 'Candidate fixture unexpectedly reused an existing installation.'
-    }
-    $fixtureState = New-InstallationState `
-        -ActiveVersion ([string]$originalState.activeVersion) `
-        -PreviousVersion ([string]$originalState.previousVersion) `
-        -Versions (@($originalState.versions) + @($candidate.record))
-    Write-InstallationState -Path $paths.statePath -State $fixtureState
-    $candidateInstallRoot = [string]$candidateFiles.root
+    $candidateInstallRoot = Join-Path `
+        $paths.versionsRoot `
+        ([string]$candidate.record.version) `
+        ([string]$candidate.record.rootDirectory)
     $candidateService = Join-Path $candidateInstallRoot 'bin' 'KonclaveLocalService.exe'
     $healthyCandidateService = "$candidateService.healthy"
-    Move-Item -LiteralPath $candidateService -Destination $healthyCandidateService
-    Copy-Item -LiteralPath (
-        Join-Path $env:SystemRoot 'System32' 'where.exe'
-    ) -Destination $candidateService
+    $faultInstaller = $null
+    if ($UseCandidateInstaller) {
+        $candidateFiles = Install-ReleaseCandidateFiles -Paths $paths -Candidate $candidate
+        if (-not $candidateFiles.created) {
+            throw 'Candidate fixture unexpectedly reused an existing installation.'
+        }
+        $fixtureState = New-InstallationState `
+            -ActiveVersion ([string]$originalState.activeVersion) `
+            -PreviousVersion ([string]$originalState.previousVersion) `
+            -Versions (@($originalState.versions) + @($candidate.record))
+        Write-InstallationState -Path $paths.statePath -State $fixtureState
+        Move-Item -LiteralPath $candidateService -Destination $healthyCandidateService
+        Copy-Item -LiteralPath (
+            Join-Path $env:SystemRoot 'System32' 'where.exe'
+        ) -Destination $candidateService
+    }
+    else {
+        $faultInstaller = Join-Path (Split-Path -Parent $installer) 'Install-Konclave.Fault.ps1'
+        $installerSource = [IO.File]::ReadAllText($installer)
+        $boundary = '$candidateRoot = [string]$installedCandidate.root'
+        if ([regex]::Matches($installerSource, [regex]::Escape($boundary)).Count -ne 1) {
+            throw 'Installer candidate boundary is unavailable or ambiguous.'
+        }
+        $fault = @'
+$candidateService = Join-Path $candidateRoot 'bin' 'KonclaveLocalService.exe'
+Move-Item -LiteralPath $candidateService -Destination "$candidateService.healthy"
+Copy-Item -LiteralPath (Join-Path $env:SystemRoot 'System32' 'where.exe') -Destination $candidateService
+'@
+        [IO.File]::WriteAllText(
+            $faultInstaller,
+            $installerSource.Replace($boundary, "$boundary`n$fault"),
+            [Text.UTF8Encoding]::new($false)
+        )
+    }
     $updateFailed = $false
     try {
-        [void](Invoke-Installer -Installer $installer -Arguments @{
+        $updateInstaller = if ($null -eq $faultInstaller) { $installer } else { $faultInstaller }
+        [void](Invoke-Installer -Installer $updateInstaller -Arguments @{
             Action = 'Update'
             ReleaseDirectory = $candidateRelease
             DataRoot = $dataRoot
@@ -774,8 +799,13 @@ try {
         $updateFailed = $true
     }
     finally {
-        Remove-Item -LiteralPath $candidateService -Force
-        Move-Item -LiteralPath $healthyCandidateService -Destination $candidateService
+        if (Test-Path -LiteralPath $healthyCandidateService -PathType Leaf) {
+            Remove-Item -LiteralPath $candidateService -Force
+            Move-Item -LiteralPath $healthyCandidateService -Destination $candidateService
+        }
+        if ($null -ne $faultInstaller) {
+            Remove-Item -LiteralPath $faultInstaller -Force
+        }
     }
     if (-not $updateFailed) {
         throw 'Unhealthy update unexpectedly succeeded.'
@@ -837,6 +867,32 @@ try {
     # The substituted executable above did not open or modify the profile.
     Write-InstallationState -Path $paths.statePath -State $originalState
     Remove-InstallerDirectory -Path (Join-Path $paths.versionsRoot $candidateVersion)
+    if (-not $UseCandidateInstaller) {
+        $untracked = Join-Path $paths.versionsRoot '0.1.9999'
+        New-Item -ItemType Directory -Path $untracked | Out-Null
+        try {
+            $failure = ''
+            try {
+                [void](Invoke-Installer -Installer $installer -Arguments @{
+                    Action = 'Update'
+                    ReleaseDirectory = $candidateRelease
+                    DataRoot = $dataRoot
+                })
+            }
+            catch {
+                $failure = $_.Exception.Message
+            }
+            if ($failure -cne 'installer.recovery_required') {
+                throw 'Update did not refuse another untracked version.'
+            }
+            if (Test-Path -LiteralPath (Join-Path $paths.versionsRoot $candidateVersion)) {
+                throw 'Refused update installed candidate files.'
+            }
+        }
+        finally {
+            Remove-Item -LiteralPath $untracked -Force
+        }
+    }
     $updated = Invoke-Installer -Installer $installer -Arguments @{
         Action = 'Update'
         ReleaseDirectory = $candidateRelease
