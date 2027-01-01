@@ -680,6 +680,23 @@ try {
     }
     Write-Output 'lifecycle: failed update supervision behavior verified'
 
+    if (-not $UseCandidateInstaller) {
+        $reinstallFailure = ''
+        try {
+            [void](Invoke-Installer -Installer $installer -Arguments $installArguments)
+        }
+        catch {
+            $reinstallFailure = $_.Exception.Message
+        }
+        if ($reinstallFailure -cne 'installer.recovery_required') {
+            throw 'Reinstall did not refuse the recorded source after attempted activation.'
+        }
+        if (@(Get-ScheduledTask | Where-Object TaskName -CEQ 'KonclaveLocalService').Count -ne 0) {
+            throw 'Reinstall created supervision for the recorded source after attempted activation.'
+        }
+        Write-Output 'lifecycle: recorded source restart refused after failed activation'
+    }
+
     # The substituted executable above did not open or modify the profile.
     Write-InstallationState -Path $paths.statePath -State $originalState
     Remove-InstallerDirectory -Path (Join-Path $paths.versionsRoot $candidateVersion)
