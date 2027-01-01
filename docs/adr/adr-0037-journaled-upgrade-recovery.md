@@ -36,6 +36,9 @@ defense, portable key export, or transfer of relay history.
   the candidate, waits for health, and then writes installation state. Its catch
   handler can restart the previous runtime, but it does not journal process
   interruption or restore migrated state.
+- The existing owner-only installer text writer replaces files by rename, but
+  does not explicitly flush file and directory updates to durable storage. Its
+  current contract alone does not establish a crash-durable journal.
 - The profile store opens under an exclusive profile lock and can migrate on open.
   The application and MLS databases are separate. The authorization database has
   its own schema and transactional migration.
@@ -74,10 +77,10 @@ Before any state mutation, the installer records the operation and its exact
 source and target, stops and removes old supervision, and establishes exclusive
 ownership of the affected state. It creates and verifies a coordinated recovery
 point for the authorization store and every affected profile, including both
-SQLite databases and the custody required to reopen them. A recovery point must
-include committed WAL contents and retain the original protection and access
-restrictions. The operation must not assume a transaction spanning independently
-owned databases.
+SQLite databases. It preserves the custody required to reopen them without
+exporting native keys as plaintext. A recovery point must include committed WAL
+contents and retain the original protection and access restrictions. The
+operation must not assume a transaction spanning independently owned databases.
 
 Migration runs without exposing an operational service or producing network side
 effects. Journaled intent precedes each irreversible boundary; repeated recovery
