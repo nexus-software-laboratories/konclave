@@ -14,7 +14,7 @@ function Receive-GrantReconnectSignal {
     }
 }
 
-function Stop-GrantReconnectProbe {
+function Stop-InstallationProbeProcess {
     param([Diagnostics.Process]$Process)
 
     if ($null -eq $Process) {
@@ -47,8 +47,57 @@ function Start-GrantReconnectProbe {
         return $process
     }
     catch {
-        Stop-GrantReconnectProbe -Process $process
+        Stop-InstallationProbeProcess -Process $process
         throw
+    }
+}
+
+function Test-ReleasedInstallationVersionGuard {
+    param([string]$InstallRoot, [string]$DataRoot, [string]$FixtureRoot)
+
+    $directory = Join-Path $FixtureRoot 'installation-version-probe'
+    [void](Set-OwnerOnlyDirectory -Path $directory)
+    $path = Join-Path $directory 'installation.json'
+    $source = Join-Path $DataRoot 'service' 'konclave-local-service.json'
+    $record = Get-Content -LiteralPath $source -Raw | ConvertFrom-Json
+    if ($record.schemaVersion -ne 2) {
+        throw 'Released installation does not use the expected schema.'
+    }
+
+    foreach ($schema in @(2, 3)) {
+        $record.schemaVersion = $schema
+        $json = $record | ConvertTo-Json -Depth 20
+        [IO.File]::WriteAllText($path, $json, [Text.UTF8Encoding]::new($false))
+        Set-OwnerOnlyFile -Path $path
+        $start = [Diagnostics.ProcessStartInfo]::new()
+        $start.FileName = Join-Path $InstallRoot 'bin' 'KonclaveLocalService.exe'
+        $start.UseShellExecute = $false
+        $start.CreateNoWindow = $true
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        [void]$start.ArgumentList.Add('--config')
+        [void]$start.ArgumentList.Add($path)
+        $process = [Diagnostics.Process]::Start($start)
+        try {
+            $stdout = $process.StandardOutput.ReadToEndAsync()
+            $stderr = $process.StandardError.ReadToEndAsync()
+            if (-not $process.WaitForExit(30000)) {
+                throw 'Released installation version probe did not exit.'
+            }
+            $output = $stdout.GetAwaiter().GetResult() + $stderr.GetAwaiter().GetResult()
+            $expected = if ($schema -eq 2) {
+                'opening durable local authorization state'
+            }
+            else {
+                'reading local-service installation'
+            }
+            if ($process.ExitCode -eq 0 -or -not $output.Contains($expected)) {
+                throw 'Released installation version probe reached an unexpected boundary.'
+            }
+        }
+        finally {
+            Stop-InstallationProbeProcess -Process $process
+        }
     }
 }
 

@@ -422,6 +422,10 @@ try {
     $managerInstallRoot = [string]$installed.installRoot
 
     if ($PopulatedUpgradeOnly) {
+        Test-ReleasedInstallationVersionGuard `
+            -InstallRoot $managerInstallRoot `
+            -DataRoot $dataRoot `
+            -FixtureRoot $root
         [void](Invoke-NativeCommand (Join-Path $managerInstallRoot 'bin' 'konclave.exe') @(
             'authorization',
             'suspend-profile',
@@ -447,6 +451,10 @@ try {
             }
             Assert-InstallerAction -Result $updated -Action Update -Version $candidateVersion
             $managerInstallRoot = [string]$updated.installRoot
+            Test-ReleasedInstallationVersionGuard `
+                -InstallRoot $managerInstallRoot `
+                -DataRoot $dataRoot `
+                -FixtureRoot $root
             $probe.InstallRoot = $managerInstallRoot
             $grantProbe.StandardInput.WriteLine('verify')
             Receive-GrantReconnectSignal -Process $grantProbe -Expected 'verified'
@@ -462,7 +470,7 @@ try {
             }
         }
         finally {
-            Stop-GrantReconnectProbe -Process $grantProbe
+            Stop-InstallationProbeProcess -Process $grantProbe
         }
         $uninstalled = Invoke-Installer $installer @{ Action = 'Uninstall'; DataRoot = $dataRoot }
         Assert-InstallerAction $uninstalled Uninstalled $candidateVersion
