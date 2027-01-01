@@ -169,6 +169,13 @@ fn conflicts_locks_and_invalid_storage_fail_closed() {
         Journal::open(&directory, "0.1.28", "0.1.30"),
         Err(JournalError::OperationConflict)
     ));
+    let sidecar = directory.join("upgrade.sqlite3-wal");
+    std::fs::write(&sidecar, b"unexpected").unwrap();
+    assert!(matches!(
+        Journal::open(&directory, "0.1.28", "0.1.29"),
+        Err(JournalError::InvalidJournal)
+    ));
+    std::fs::remove_file(sidecar).unwrap();
     let connection = Connection::open(directory.join("upgrade.sqlite3")).unwrap();
     connection.pragma_update(None, "user_version", 99).unwrap();
     drop(connection);

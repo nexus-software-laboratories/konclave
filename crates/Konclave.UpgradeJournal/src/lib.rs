@@ -1,10 +1,16 @@
 //! Durable decisions for an offline installation upgrade.
 
+#![allow(
+    non_snake_case,
+    reason = "Workspace package names use the Konclave prefix."
+)]
+
 use std::fs::File;
 use std::path::Path;
 
 use KonclaveSecretStorage::{open_or_create_owner_protected_file, open_owner_protected_file};
 use fs4::{FileExt, TryLockError};
+use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use thiserror::Error;
 
@@ -204,27 +210,59 @@ impl Journal {
             Err(TryLockError::Error(_)) => return Err(JournalError::StorageUnavailable),
         }
         let path = directory.join("upgrade.sqlite3");
-        if create {
+        let guard = if create {
             match std::fs::symlink_metadata(&path) {
                 Ok(_) => return Err(JournalError::OperationConflict),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(_) => return Err(JournalError::StorageUnavailable),
             }
-            drop(
-                open_or_create_owner_protected_file(&path)
-                    .map_err(|_| JournalError::StorageUnavailable)?,
-            );
+            open_or_create_owner_protected_file(&path)
+                .map_err(|_| JournalError::StorageUnavailable)?
         } else {
-            drop(open_owner_protected_file(&path).map_err(|_| JournalError::InvalidJournal)?);
+            open_owner_protected_file(&path).map_err(|_| JournalError::InvalidJournal)?
+        };
+        for suffix in ["-wal", "-shm"] {
+            let mut sidecar = path.as_os_str().to_os_string();
+            sidecar.push(suffix);
+            match std::fs::symlink_metadata(sidecar) {
+                Ok(_) => return Err(JournalError::InvalidJournal),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err(JournalError::StorageUnavailable),
+            }
         }
-        let mut connection = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        let mut connection = Connection::open_with_flags(&path, flags)
             .map_err(|_| JournalError::StorageUnavailable)?;
+        drop(guard);
+        for (setting, enabled) in [
+            (DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true),
+            (DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false),
+            (DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER, false),
+            (DbConfig::SQLITE_DBCONFIG_ENABLE_VIEW, false),
+        ] {
+            if connection
+                .set_db_config(setting, enabled)
+                .map_err(|_| JournalError::StorageUnavailable)?
+                != enabled
+            {
+                return Err(JournalError::StorageUnavailable);
+            }
+        }
         connection
             .pragma_update(None, "journal_mode", "DELETE")
             .map_err(|_| JournalError::StorageUnavailable)?;
         connection
             .pragma_update(None, "synchronous", "EXTRA")
             .map_err(|_| JournalError::StorageUnavailable)?;
+        let mode: String = connection
+            .pragma_query_value(None, "journal_mode", |row| row.get(0))
+            .map_err(|_| JournalError::StorageUnavailable)?;
+        let synchronous: i64 = connection
+            .pragma_query_value(None, "synchronous", |row| row.get(0))
+            .map_err(|_| JournalError::StorageUnavailable)?;
+        if !mode.eq_ignore_ascii_case("delete") || synchronous != 3 {
+            return Err(JournalError::StorageUnavailable);
+        }
         let version: u32 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(|_| JournalError::InvalidJournal)?;
