@@ -133,13 +133,17 @@ The released
 [v0.1.29](https://github.com/nexus-software-laboratories/konclave/blob/adf99f4865ffa3cf9b12772ab94f1a3cfbce5a22/crates/Konclave.LocalServiceTransport/src/installation.rs),
 [v0.1.34](https://github.com/nexus-software-laboratories/konclave/blob/be6b9f9e46d2d6afa795c02051d36a90915cafe5/crates/Konclave.LocalServiceTransport/src/installation.rs)
 and v0.1.35 parsers require installation schema 2, and their shared service
-reads that record before opening the authorization store. A later runtime could
-recognize a new record format that those versions reject, reducing reliance on
-supervisor removal after activation. This is not yet a qualified recovery
-boundary: it must also address torn or lost record writes, every supported older
-runtime, authorization's existing installation fingerprint, interrupted
-restoration, and independently started processes. Rejecting a record in source
-code is not proof that a complete upgrade remains safe across a crash.
+reads that record before opening the authorization store. A hosted Windows
+characterization of these four released binaries confirmed that schema 2 reaches
+the missing-authorization boundary in an isolated fixture while schema 3 is
+rejected while reading the record. A later runtime could recognize a new record
+format that those versions reject, reducing reliance on supervisor removal after
+activation. This is not yet a qualified recovery boundary: it must also address
+torn or lost record writes, every supported older runtime, authorization's
+existing installation fingerprint, interrupted restoration, and independently
+started processes. Rewriting the record also requires reconciling the existing
+immutable-installation contract rather than silently changing the fingerprint.
+Rejecting a record is not proof that a complete upgrade remains safe across a crash.
 
 ### Never support recovery across schema changes
 
@@ -187,6 +191,9 @@ Preview must be verified not to modify durable state.
   rejects installation schema versions it does not recognize.
 - [Released shared-service startup](https://github.com/nexus-software-laboratories/konclave/blob/476934e25dcdc59dc7ff59b05bc6e20e142d0131/apps/Konclave.LocalDaemon/src/shared_runtime.rs)
   reads the installation record before opening durable authorization state.
+- [Hosted Windows characterization](https://github.com/nexus-software-laboratories/konclave/actions/runs/53201046651)
+  exercised those boundaries using the four released binaries at revision
+  `483d36666c009225a04740daf25d14f179c32cc1`; it did not test interrupted writes.
 - [Bundled SQLite 3.46.0](https://github.com/rusqlite/rusqlite/blob/v0.32.1/libsqlite3-sys/sqlite3/sqlite3.c)
   implements `winDelete` without honoring `syncDir`; the locked
   `libsqlite3-sys` 0.30.1 supplies this bundled source.
