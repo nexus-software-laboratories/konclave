@@ -85,7 +85,7 @@ function Test-ReleasedInstallationVersionGuard {
 
     $directory = Join-Path $FixtureRoot 'installation-version-probe'
     [void](Set-OwnerOnlyDirectory -Path $directory)
-    $path = Join-Path $directory 'installation.json'
+    $path = Join-Path $directory 'konclave-local-service.json'
     $source = Join-Path $DataRoot 'service' 'konclave-local-service.json'
     $record = Get-Content -LiteralPath $source -Raw | ConvertFrom-Json
     if ($record.schemaVersion -ne 2) {
@@ -99,7 +99,7 @@ function Test-ReleasedInstallationVersionGuard {
         Set-OwnerOnlyFile -Path $path
         $output = Get-ReleasedServiceFailure -InstallRoot $InstallRoot -ConfigPath $path
         $expected = if ($schema -eq 2) {
-            'opening durable local authorization state'
+            'local authorization storage is unavailable'
         }
         else {
             'reading local-service installation'
@@ -112,7 +112,7 @@ function Test-ReleasedInstallationVersionGuard {
     foreach ($schema in @(2, 3)) {
         $copyDirectory = Join-Path $FixtureRoot ([Guid]::NewGuid().ToString('N'))
         [void](Set-OwnerOnlyDirectory -Path $copyDirectory)
-        $configPath = Join-Path $copyDirectory 'installation.json'
+        $configPath = Join-Path $copyDirectory 'konclave-local-service.json'
         Copy-Item -LiteralPath $source -Destination $configPath
         Set-OwnerOnlyFile -Path $configPath
         $database = Join-Path $copyDirectory 'konclave-local-authorization.sqlite3'
