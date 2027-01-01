@@ -9,7 +9,17 @@ permissions:
 
 jobs:
   populated-upgrade:
-    name: Populated released-version upgrade
+    name: Populated released-version upgrade (${{ matrix.baseline }} to ${{ matrix.candidate }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - baseline: v0.1.28
+            candidate: v0.1.29
+          - baseline: v0.1.28
+            candidate: v0.1.35
+          - baseline: v0.1.34
+            candidate: v0.1.35
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
@@ -32,8 +42,10 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          BASELINE_TAG: ${{ matrix.baseline }}
+          CANDIDATE_TAG: ${{ matrix.candidate }}
         run: |
           ./scripts/installation/Test-NativeInstallerLifecycle.ps1 `
             -PopulatedUpgradeOnly `
-            -BaselineTag 'v0.1.28' `
-            -CandidateTag 'v0.1.29'
+            -BaselineTag $env:BASELINE_TAG `
+            -CandidateTag $env:CANDIDATE_TAG
