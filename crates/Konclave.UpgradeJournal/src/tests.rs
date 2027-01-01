@@ -1,7 +1,10 @@
 use KonclaveSecretStorage::ensure_owner_protected_directory;
 use rusqlite::Connection;
 
-use super::{Event, Journal, JournalError, Phase, Recovery, Release, recovery, transition};
+use super::{
+    Event, Journal, JournalError, Phase, Recovery, Release, SnapshotError,
+    create_database_snapshot, recovery, transition,
+};
 
 fn release(version: &str) -> Release<'_> {
     Release {
@@ -185,6 +188,106 @@ fn interrupted_restore_remains_retryable_after_reopen() {
         journal.advance(Event::RestoreVerified).unwrap(),
         Phase::Restored
     );
+}
+
+#[test]
+fn snapshot_includes_uncheckpointed_wal_and_preserves_row_ids() {
+    let root = tempfile::tempdir().unwrap();
+    let source_path = root.path().join("source.sqlite3");
+    let mut source = Connection::open(&source_path).unwrap();
+    source
+        .execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA wal_autocheckpoint = 0;
+             CREATE TABLE messages (body TEXT NOT NULL);
+             PRAGMA user_version = 7;
+             PRAGMA wal_checkpoint(TRUNCATE);
+             INSERT INTO messages (rowid, body) VALUES (42, 'committed');",
+        )
+        .unwrap();
+    assert!(
+        std::fs::metadata(root.path().join("source.sqlite3-wal"))
+            .unwrap()
+            .len()
+            > 32
+    );
+    let directory = root.path().join("recovery");
+    ensure_owner_protected_directory(&directory).unwrap();
+    create_database_snapshot(&mut source, &directory).unwrap();
+
+    let path = directory.join("snapshot.sqlite3");
+    drop(KonclaveSecretStorage::open_owner_protected_file(&path).unwrap());
+    let snapshot = Connection::open(path).unwrap();
+    let row: (i64, String) = snapshot
+        .query_row("SELECT rowid, body FROM messages", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(row, (42, "committed".to_owned()));
+    assert_eq!(
+        snapshot
+            .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+            .unwrap(),
+        7
+    );
+    assert_eq!(
+        snapshot
+            .pragma_query_value(None, "journal_mode", |row| row.get::<_, String>(0))
+            .unwrap()
+            .to_ascii_lowercase(),
+        "delete"
+    );
+}
+
+#[test]
+fn snapshot_refuses_uncommitted_source_and_existing_destination() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("recovery");
+    ensure_owner_protected_directory(&directory).unwrap();
+    let mut source = Connection::open_in_memory().unwrap();
+    source.execute_batch("BEGIN IMMEDIATE;").unwrap();
+    assert!(matches!(
+        create_database_snapshot(&mut source, &directory),
+        Err(SnapshotError::SourceTransaction)
+    ));
+    assert!(!directory.join("snapshot.sqlite3").exists());
+    source.execute_batch("ROLLBACK;").unwrap();
+
+    let path = directory.join("snapshot.sqlite3");
+    std::fs::write(&path, b"existing").unwrap();
+    assert!(matches!(
+        create_database_snapshot(&mut source, &directory),
+        Err(SnapshotError::DestinationExists)
+    ));
+    assert_eq!(std::fs::read(&path).unwrap(), b"existing");
+    std::fs::remove_file(path).unwrap();
+    let sidecar = directory.join("snapshot.sqlite3-wal");
+    std::fs::write(&sidecar, b"existing").unwrap();
+    assert!(matches!(
+        create_database_snapshot(&mut source, &directory),
+        Err(SnapshotError::DestinationExists)
+    ));
+    assert_eq!(std::fs::read(sidecar).unwrap(), b"existing");
+    assert!(!directory.join("snapshot.sqlite3").exists());
+}
+
+#[test]
+fn snapshot_does_not_replace_output_after_sqlite_failure() {
+    let root = tempfile::tempdir().unwrap();
+    let source_path = root.path().join("invalid.sqlite3");
+    std::fs::write(&source_path, b"not a database").unwrap();
+    let mut source = Connection::open(source_path).unwrap();
+    let directory = root.path().join("recovery");
+    ensure_owner_protected_directory(&directory).unwrap();
+    assert!(matches!(
+        create_database_snapshot(&mut source, &directory),
+        Err(SnapshotError::StorageUnavailable)
+    ));
+    assert!(directory.join("snapshot.sqlite3").exists());
+    assert!(matches!(
+        create_database_snapshot(&mut source, &directory),
+        Err(SnapshotError::DestinationExists)
+    ));
 }
 
 #[test]

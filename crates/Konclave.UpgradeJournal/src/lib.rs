@@ -18,6 +18,9 @@ use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use thiserror::Error;
 
+mod snapshot;
+pub use snapshot::{SnapshotError, create_database_snapshot};
+
 /// A persisted upgrade boundary.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(i64)]
