@@ -1,0 +1,155 @@
+---
+title: Journal offline upgrades before activating a new runtime
+status: Proposed
+date: 2027-01-01
+authors:
+  - Konclave maintainers
+tags:
+  - installation
+  - migration
+  - recovery
+  - persistence
+supersedes: []
+superseded_by: []
+---
+
+# Journal offline upgrades before activating a new runtime
+
+## Context and scope
+
+The installer switches the supervised executable and restarts the previous
+executable when the new one fails its health check. That switch is not an atomic
+transaction with the authorization and profile databases. Opening a profile can
+perform one-way schema changes; a healthy new service can also exchange messages
+before the installer records the switch. Restoring an earlier database snapshot
+after such exchanges could roll back MLS state.
+
+ADR 0009 requires a journaled migration engine before supported releases.
+ADR 0004 requires recovery without key rollback and gives the application and MLS
+databases independent ownership. This proposal defines the upgrade and recovery
+boundary between those decisions. It does not define a hostile same-account rollback
+defense, portable key export, or transfer of relay history.
+
+## Verified facts and assumptions
+
+- The installer currently uninstalls supervision for the active version, installs
+  the candidate, waits for health, and then writes installation state. Its catch
+  handler can restart the previous runtime, but it does not journal process
+  interruption or restore migrated state.
+- The profile store opens under an exclusive profile lock and can migrate on open.
+  The application and MLS databases are separate. The authorization database has
+  its own schema and transactional migration.
+- Windows native profile keys are protected by user-scoped DPAPI files. Existing
+  profiles without those files fail closed; automatic conversion from Credential
+  Manager is not supported.
+- An immutable release's schema number alone does not establish that its runtime
+  can safely read every populated profile or that an older runtime can read state
+  written by a newer one.
+- This proposal assumes the installer controls supervision during the operation
+  and that operators do not independently start another runtime against the same
+  installation while recovery is pending. Filesystem failures and interrupted
+  processes must still be handled.
+
+## Decision drivers
+
+- Preserve durable identity, authority, history, pending operations, and exact
+  retry identities without silently creating replacement authority or keys.
+- Make preview non-mutating and make every interrupted operation recoverable or
+  explicitly fail closed.
+- Avoid restoring an old ratchet or authorization snapshot after the new runtime
+  may have produced externally visible effects.
+- Limit compatibility claims to tested source, target, platform, custody, and
+  stored-state combinations.
+
+## Proposed decision
+
+The installer serializes upgrade and recovery operations with an
+installation-wide exclusive lock and uses a durable, owner-protected journal to
+coordinate an offline upgrade. A non-mutating preview validates the exact
+candidate and identifies unsupported or unsafe state without opening a store
+through a path that migrates it, creates custody, or replaces authority. Unknown
+or unqualified combinations are refused.
+
+Before any state mutation, the installer records the operation and its exact
+source and target, stops and removes old supervision, and establishes exclusive
+ownership of the affected state. It creates and verifies a coordinated recovery
+point for the authorization store and every affected profile, including both
+SQLite databases and the custody required to reopen them. A recovery point must
+include committed WAL contents and retain the original protection and access
+restrictions. The operation must not assume a transaction spanning independently
+owned databases.
+
+Migration runs without exposing an operational service or producing network side
+effects. Journaled intent precedes each irreversible boundary; repeated recovery
+must either complete the same operation or restore the verified recovery point
+while old and new runtimes remain unable to use the affected state.
+
+Activation is an irreversible recovery boundary: the journal durably records the
+decision to activate the target before it can serve clients or communicate with
+the relay. Once activation may have happened, recovery rolls forward to the
+target or remains stopped and fails closed. It never automatically restores an
+earlier snapshot or starts an incompatible source runtime. A later rollback may
+switch binaries only when compatibility with the current state is established;
+it must not silently restore stale state.
+
+Supported version pairs and custody modes are an explicit, evidence-backed
+matrix rather than an inference from version ordering. Windows profiles lacking
+the DPAPI custody required by ADR 0034 remain unsupported for conversion.
+
+## Serious alternatives
+
+### Restart the old runtime after any failure
+
+This retains the existing simple operational flow. It cannot undo one-way schema
+changes and can restart a runtime against incompatible or externally advanced
+state, so it does not satisfy the recovery boundary.
+
+### Restore a snapshot after any failed health check
+
+This can recover a pre-migration database shape, but health checks occur after
+the candidate starts. The candidate may already have advanced a ratchet or
+performed relay operations. An unconditional restore can reuse or lose state and
+is therefore unsafe.
+
+### Never support recovery across schema changes
+
+Failing closed avoids unsafe restoration and is appropriate for unqualified
+combinations. As the only policy it leaves supported installations without the
+journaled recovery required by ADR 0009.
+
+## Consequences
+
+- Interruption before activation can be recovered without relying on an older
+  runtime to understand the new schema.
+- Interruption after activation may require repair or roll-forward rather than
+  automatic rollback. Compatibility and availability are deliberately bounded.
+- Coordinated backups require protected storage, sufficient disk space, durable
+  writes, exclusive ownership, and platform-specific validation.
+- This mechanism does not provide a monotonic anchor against a malicious
+  same-account process or make account-bound custody portable.
+
+## Confirmation
+
+Acceptance requires deterministic tests for every journal transition and
+interruption boundary; real storage and platform tests for exclusive ownership,
+WAL-consistent recovery points, custody and access restrictions; and packaged
+tests using populated profiles and explicitly qualified release pairs. Those
+tests must check authority, identity, history, pending delivery, exact retries,
+unsupported inputs and recovery both before and after the activation boundary.
+Preview must be verified not to modify durable state.
+
+## References
+
+- [ADR 0004](adr-0004-daemon-profile-journal.md) explains the separate profile
+  databases and why ratchet recovery cannot be treated as an ordinary file copy.
+- [ADR 0009](adr-0009-evidence-bound-session-grants.md) requires the installer
+  migration engine and forbids ordinary initialization from silently replacing
+  authorization authority.
+- [ADR 0034](adr-0034-windows-profile-key-custody.md) defines Windows custody
+  and the refusal to convert existing profiles automatically.
+- [Installer runtime](../../scripts/installation/InstallationRuntime.Functions.ps1)
+  owns the current supervision switch and exception-based recovery.
+- [Profile persistence](../../apps/Konclave.LocalDaemon/src/persistence.rs)
+  owns locked profile opening and application schema transitions.
+- [Authorization store](../../crates/Konclave.LocalAuthorizationStore/src/store.rs)
+  owns authorization schema validation and migration.

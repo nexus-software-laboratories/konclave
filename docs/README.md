@@ -70,6 +70,7 @@ This is the repository's Markdown reference, not a separately deployed website.
 - [ADR 0034: Windows profile key custody](adr/adr-0034-windows-profile-key-custody.md)
 - [ADR 0035: Claude Code collaboration delivery](adr/adr-0035-claude-code-collaboration-delivery.md)
 - [ADR 0036: Same-installation session discovery](adr/adr-0036-same-installation-session-discovery.md)
+- [ADR 0037: Journaled upgrade recovery (proposed)](adr/adr-0037-journaled-upgrade-recovery.md)
 
 ## Protocol
 
