@@ -145,6 +145,18 @@ started processes. Rewriting the record also requires reconciling the existing
 immutable-installation contract rather than silently changing the fingerprint.
 Rejecting a record is not proof that a complete upgrade remains safe across a crash.
 
+### Guard startup with the authorization schema
+
+The same released runtimes reject unknown authorization-store schema versions
+before starting profile service. A later runtime could use a new authorization
+schema as an admission barrier without rewriting the installation record. This
+would require an exact authorization recovery point before changing the schema,
+keeping the barrier in place until any profile restoration is complete, and
+verifying the new runtime's admission and migration behavior. The released store
+configures SQLite and opens a transaction before it checks the schema; journal
+recovery and durable publication of the barrier therefore require separate
+qualification. Source inspection alone does not establish a safe crash boundary.
+
 ### Never support recovery across schema changes
 
 Failing closed avoids unsafe restoration and is appropriate for unqualified
@@ -191,6 +203,8 @@ Preview must be verified not to modify durable state.
   rejects installation schema versions it does not recognize.
 - [Released shared-service startup](https://github.com/nexus-software-laboratories/konclave/blob/476934e25dcdc59dc7ff59b05bc6e20e142d0131/apps/Konclave.LocalDaemon/src/shared_runtime.rs)
   reads the installation record before opening durable authorization state.
+- [Released authorization store](https://github.com/nexus-software-laboratories/konclave/blob/476934e25dcdc59dc7ff59b05bc6e20e142d0131/crates/Konclave.LocalAuthorizationStore/src/store.rs)
+  configures SQLite and rejects unrecognized authorization schema versions.
 - [Hosted Windows characterization](https://github.com/nexus-software-laboratories/konclave/actions/runs/53201046651)
   exercised those boundaries using the four released binaries at revision
   `483d36666c009225a04740daf25d14f179c32cc1`; it did not test interrupted writes.
