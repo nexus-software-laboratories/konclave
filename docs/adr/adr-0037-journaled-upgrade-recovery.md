@@ -148,14 +148,17 @@ Rejecting a record is not proof that a complete upgrade remains safe across a cr
 ### Guard startup with the authorization schema
 
 The same released runtimes reject unknown authorization-store schema versions
-before starting profile service. A later runtime could use a new authorization
+before starting profile service. Hosted Windows characterization of those
+four binaries used isolated authorization backups with a deliberately mismatched
+installation fingerprint: schema 2 reached the fingerprint check and schema 3
+was rejected as unsupported. A later runtime could use a new authorization
 schema as an admission barrier without rewriting the installation record. This
 would require an exact authorization recovery point before changing the schema,
 keeping the barrier in place until any profile restoration is complete, and
 verifying the new runtime's admission and migration behavior. The released store
 configures SQLite and opens a transaction before it checks the schema; journal
 recovery and durable publication of the barrier therefore require separate
-qualification. Source inspection alone does not establish a safe crash boundary.
+qualification. The characterization does not establish a safe crash boundary.
 
 ### Never support recovery across schema changes
 
@@ -205,9 +208,10 @@ Preview must be verified not to modify durable state.
   reads the installation record before opening durable authorization state.
 - [Released authorization store](https://github.com/nexus-software-laboratories/konclave/blob/476934e25dcdc59dc7ff59b05bc6e20e142d0131/crates/Konclave.LocalAuthorizationStore/src/store.rs)
   configures SQLite and rejects unrecognized authorization schema versions.
-- [Hosted Windows characterization](https://github.com/nexus-software-laboratories/konclave/actions/runs/53201046651)
-  exercised those boundaries using the four released binaries at revision
-  `483d36666c009225a04740daf25d14f179c32cc1`; it did not test interrupted writes.
+- [Hosted Windows characterization](https://github.com/nexus-software-laboratories/konclave/actions/runs/53202612540)
+  exercised installation-record and authorization-schema rejection using the four
+  released binaries at revision `af5a3c63918eb21ee92a7ae9ebd1f1b078d601e5`;
+  it did not test interrupted writes or activation.
 - [Bundled SQLite 3.46.0](https://github.com/rusqlite/rusqlite/blob/v0.32.1/libsqlite3-sys/sqlite3/sqlite3.c)
   implements `winDelete` without honoring `syncDir`; the locked
   `libsqlite3-sys` 0.30.1 supplies this bundled source.
