@@ -757,6 +757,46 @@ function Get-InstalledVersionRoot {
         return $root
     }
 
+function Assert-RecordedRuntimeRestartSafe {
+    param(
+        [Parameter(Mandatory)]
+        $Paths,
+
+        [Parameter(Mandatory)]
+        $State
+    )
+
+    Assert-InstallationState -State $State
+    $active = [Version]::new()
+    if (-not [Version]::TryParse([string]$State.activeVersion, [ref]$active)) {
+        throw 'installer.recovery_required'
+    }
+    $known = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($record in @($State.versions)) {
+        $version = [string]$record.version
+        [void]$known.Add($version)
+        if ($version -ceq [string]$State.activeVersion) {
+            continue
+        }
+        $order = [Version]::new()
+        if (
+            -not [Version]::TryParse($version, [ref]$order) -or
+            $order.CompareTo($active) -ge 0
+        ) {
+            throw 'installer.recovery_required'
+        }
+    }
+    foreach ($entry in @(Get-ChildItem -LiteralPath $Paths.versionsRoot -Force -ErrorAction Stop)) {
+        if (
+            -not $entry.PSIsContainer -or
+            ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            -not $known.Contains([string]$entry.Name)
+        ) {
+            throw 'installer.recovery_required'
+        }
+    }
+}
+
 function Get-ServiceManagerPath {
         param(
             [Parameter(Mandatory)]

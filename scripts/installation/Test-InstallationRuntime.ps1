@@ -120,13 +120,17 @@ function Write-TestTarGzip {
 function Assert-RuntimeCheckFails {
     param(
         [scriptblock]$Action,
-        [string]$Scenario
+        [string]$Scenario,
+        [string]$Expected
     )
 
     try {
         & $Action
     }
     catch {
+        if ($Expected -and $_.Exception.Message -cne $Expected) {
+            throw "Installer runtime returned an unexpected failure for $Scenario."
+        }
         return
     }
     throw "Installer runtime accepted $Scenario."
@@ -266,6 +270,7 @@ try {
     ) {
         throw 'Protected ZIP installation failed.'
     }
+    Assert-RecordedRuntimeRestartSafe -Paths $paths -State $state
 
     $tarRecord = New-InstalledVersionRecord `
         -Version '0.2.0' `
@@ -292,6 +297,32 @@ try {
     ) {
         throw 'Protected tar.gz installation failed.'
     }
+    Assert-RuntimeCheckFails {
+        Assert-RecordedRuntimeRestartSafe -Paths $paths -State $state
+    } 'an untracked candidate while restarting the recorded runtime' 'installer.recovery_required'
+    $bothVersions = New-InstallationState `
+        -ActiveVersion '0.1.0' `
+        -Versions @($record, $tarRecord)
+    Assert-RuntimeCheckFails {
+        Assert-RecordedRuntimeRestartSafe -Paths $paths -State $bothVersions
+    } 'a newer recorded candidate while restarting the recorded runtime' 'installer.recovery_required'
+    $afterUpdate = New-InstallationState `
+        -ActiveVersion '0.2.0' `
+        -PreviousVersion '0.1.0' `
+        -Versions @($record, $tarRecord)
+    Assert-RecordedRuntimeRestartSafe -Paths $paths -State $afterUpdate
+    $unorderableRecord = New-InstalledVersionRecord `
+        -Version '0.2.2147483648' `
+        -ArtifactSha256 ('5' * 64) `
+        -SourceCommit ('6' * 40) `
+        -Target 'x86_64-unknown-linux-gnu' `
+        -RootDirectory 'konclave-client-0.2.2147483648-x86_64-unknown-linux-gnu'
+    $unorderableState = New-InstallationState `
+        -ActiveVersion '0.1.0' `
+        -Versions @($record, $unorderableRecord)
+    Assert-RuntimeCheckFails {
+        Assert-RecordedRuntimeRestartSafe -Paths $paths -State $unorderableState
+    } 'an unorderable recorded version while restarting the runtime' 'installer.recovery_required'
 
     $events = [Collections.Generic.List[string]]::new()
     $updateDecision = Resolve-InstallationLifecycle `

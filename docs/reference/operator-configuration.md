@@ -45,11 +45,12 @@ Installer update/rollback does not silently mutate plugin caches. Hook approval 
 a Copilot restart remain separate host steps. A degraded plugin exposes fail-closed
 repair rather than pretending native tools are healthy.
 
-`Install` repairs the active version idempotently; another version requires
-`Update`. A different digest for an already recorded version is rejected. The
-installer refuses unqualified rollback and an update no newer than the recorded
-active version. An update failure does not automatically restart the previous
-runtime; see the [installation guide](../distribution/installation.md#update-rollback-status-and-uninstall)
+`Install` repairs the active version when no uncertain version is detected;
+another version requires `Update`. A different digest for an already recorded
+version is rejected. The installer refuses unqualified rollback and an update no
+newer than the recorded active version. An update failure does not automatically
+restart the previous runtime; see the
+[installation guide](../distribution/installation.md#update-rollback-status-and-uninstall)
 for the limits of that exception handling. Uninstall removes owned supervision/runtime
 metadata but retains profiles, service identity, and durable authority unless both
 destructive flags are present.
