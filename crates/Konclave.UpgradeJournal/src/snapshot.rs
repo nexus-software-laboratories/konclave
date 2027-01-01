@@ -3,7 +3,7 @@ use std::path::Path;
 use KonclaveSecretStorage::{open_or_create_owner_protected_file, open_owner_protected_file};
 use rusqlite::backup::{Backup, StepResult};
 use rusqlite::config::DbConfig;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, ErrorCode, OpenFlags};
 use thiserror::Error;
 
 use crate::{Journal, Phase};
@@ -59,6 +59,32 @@ enum DatabaseCopyError {
     StorageUnavailable,
 }
 
+enum IntegrityError {
+    Busy,
+    Invalid,
+    StorageUnavailable,
+}
+
+impl From<IntegrityError> for SnapshotError {
+    fn from(error: IntegrityError) -> Self {
+        match error {
+            IntegrityError::Busy => Self::Busy,
+            IntegrityError::Invalid => Self::InvalidSnapshot,
+            IntegrityError::StorageUnavailable => Self::StorageUnavailable,
+        }
+    }
+}
+
+impl From<IntegrityError> for RestoreError {
+    fn from(error: IntegrityError) -> Self {
+        match error {
+            IntegrityError::Busy => Self::Busy,
+            IntegrityError::Invalid => Self::InvalidSnapshot,
+            IntegrityError::StorageUnavailable => Self::StorageUnavailable,
+        }
+    }
+}
+
 impl From<DatabaseCopyError> for SnapshotError {
     fn from(error: DatabaseCopyError) -> Self {
         match error {
@@ -81,13 +107,13 @@ fn copy_database(
     source: &Connection,
     destination: &mut Connection,
 ) -> Result<(), DatabaseCopyError> {
-    let backup =
-        Backup::new(source, destination).map_err(|_| DatabaseCopyError::StorageUnavailable)?;
+    let copy_error = |error: rusqlite::Error| match error.sqlite_error_code() {
+        Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => DatabaseCopyError::Busy,
+        _ => DatabaseCopyError::StorageUnavailable,
+    };
+    let backup = Backup::new(source, destination).map_err(copy_error)?;
     loop {
-        match backup
-            .step(-1)
-            .map_err(|_| DatabaseCopyError::StorageUnavailable)?
-        {
+        match backup.step(-1).map_err(copy_error)? {
             StepResult::Done => return Ok(()),
             StepResult::More => {}
             StepResult::Busy | StepResult::Locked => return Err(DatabaseCopyError::Busy),
@@ -96,10 +122,19 @@ fn copy_database(
     }
 }
 
-fn has_integrity(connection: &Connection) -> bool {
-    connection
+fn check_integrity(connection: &Connection) -> Result<(), IntegrityError> {
+    let result = connection
         .pragma_query_value(None, "integrity_check", |row| row.get::<_, String>(0))
-        .is_ok_and(|result| result == "ok")
+        .map_err(|error| match error.sqlite_error_code() {
+            Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => IntegrityError::Busy,
+            Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) => IntegrityError::Invalid,
+            _ => IntegrityError::StorageUnavailable,
+        })?;
+    if result == "ok" {
+        Ok(())
+    } else {
+        Err(IntegrityError::Invalid)
+    }
 }
 
 /// Copies one SQLite database into an owner-protected recovery-point directory.
@@ -188,9 +223,7 @@ pub fn create_database_snapshot(
     if !mode.eq_ignore_ascii_case("delete") {
         return Err(SnapshotError::StorageUnavailable);
     }
-    if !has_integrity(&destination) {
-        return Err(SnapshotError::InvalidSnapshot);
-    }
+    check_integrity(&destination)?;
     destination
         .close()
         .map_err(|_| SnapshotError::StorageUnavailable)?;
@@ -233,12 +266,13 @@ pub fn restore_database_snapshot(
     if !destination.is_autocommit() {
         return Err(RestoreError::DestinationTransaction);
     }
-    if !has_integrity(snapshot) {
-        return Err(RestoreError::InvalidSnapshot);
-    }
+    check_integrity(snapshot)?;
     copy_database(snapshot, destination)?;
-    if !has_integrity(destination) {
-        return Err(RestoreError::StorageUnavailable);
-    }
+    check_integrity(destination).map_err(|error| match error {
+        IntegrityError::Busy => RestoreError::Busy,
+        IntegrityError::Invalid | IntegrityError::StorageUnavailable => {
+            RestoreError::StorageUnavailable
+        }
+    })?;
     Ok(())
 }

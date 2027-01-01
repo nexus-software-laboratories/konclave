@@ -429,50 +429,59 @@ fn restore_refuses_activation_invalid_snapshots_and_open_transactions() {
 }
 
 #[test]
-fn restore_reports_destination_lock_without_overwriting_state() {
-    let root = tempfile::tempdir().unwrap();
-    let journal_directory = root.path().join("journal");
-    ensure_owner_protected_directory(&journal_directory).unwrap();
-    let mut journal =
-        Journal::create(&journal_directory, release("0.1.28"), release("0.1.29")).unwrap();
-    for event in [
-        Event::ServiceStopped,
-        Event::SnapshotVerified,
-        Event::StartMigration,
-        Event::StartRestore,
-    ] {
-        journal.advance(event).unwrap();
+fn restore_reports_locks_without_overwriting_state() {
+    for locked_snapshot in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let journal_directory = root.path().join("journal");
+        ensure_owner_protected_directory(&journal_directory).unwrap();
+        let mut journal =
+            Journal::create(&journal_directory, release("0.1.28"), release("0.1.29")).unwrap();
+        for event in [
+            Event::ServiceStopped,
+            Event::SnapshotVerified,
+            Event::StartMigration,
+            Event::StartRestore,
+        ] {
+            journal.advance(event).unwrap();
+        }
+        let snapshot_path = root.path().join("snapshot.sqlite");
+        let destination_path = root.path().join("profile.sqlite");
+        let mut snapshot = Connection::open(&snapshot_path).unwrap();
+        snapshot
+            .execute_batch("CREATE TABLE state (value INTEGER); INSERT INTO state VALUES (2);")
+            .unwrap();
+        snapshot.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let mut destination = Connection::open(&destination_path).unwrap();
+        destination
+            .execute_batch("CREATE TABLE state (value INTEGER); INSERT INTO state VALUES (1);")
+            .unwrap();
+        destination.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let locked_path = if locked_snapshot {
+            &snapshot_path
+        } else {
+            &destination_path
+        };
+        let writer = Connection::open(locked_path).unwrap();
+        writer.execute_batch("BEGIN EXCLUSIVE;").unwrap();
+        assert!(matches!(
+            restore_database_snapshot(&mut journal, &mut snapshot, &mut destination),
+            Err(RestoreError::Busy)
+        ));
+        writer.execute_batch("ROLLBACK;").unwrap();
+        assert_eq!(
+            destination
+                .query_row("SELECT value FROM state", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        restore_database_snapshot(&mut journal, &mut snapshot, &mut destination).unwrap();
+        assert_eq!(
+            destination
+                .query_row("SELECT value FROM state", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
     }
-    let path = root.path().join("profile.sqlite");
-    let mut destination = Connection::open(&path).unwrap();
-    destination
-        .execute_batch("CREATE TABLE state (value INTEGER); INSERT INTO state VALUES (1);")
-        .unwrap();
-    destination.busy_timeout(std::time::Duration::ZERO).unwrap();
-    let writer = Connection::open(&path).unwrap();
-    writer.execute_batch("BEGIN EXCLUSIVE;").unwrap();
-    let mut snapshot = Connection::open_in_memory().unwrap();
-    snapshot
-        .execute_batch("CREATE TABLE state (value INTEGER); INSERT INTO state VALUES (2);")
-        .unwrap();
-    assert!(matches!(
-        restore_database_snapshot(&mut journal, &mut snapshot, &mut destination),
-        Err(RestoreError::Busy)
-    ));
-    writer.execute_batch("ROLLBACK;").unwrap();
-    assert_eq!(
-        destination
-            .query_row("SELECT value FROM state", [], |row| row.get::<_, i64>(0))
-            .unwrap(),
-        1
-    );
-    restore_database_snapshot(&mut journal, &mut snapshot, &mut destination).unwrap();
-    assert_eq!(
-        destination
-            .query_row("SELECT value FROM state", [], |row| row.get::<_, i64>(0))
-            .unwrap(),
-        2
-    );
 }
 
 #[test]
