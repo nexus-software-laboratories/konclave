@@ -251,9 +251,13 @@ alone does not prove that delivery works.
 Installing the active version again verifies and repairs supervision idempotently.
 `Install` with another version fails explicitly and directs the operator to
 `Update`. A recorded version whose SHA-256 differs from the candidate is rejected.
-If start, health, or state publication fails, the candidate manager is removed, the
-previous version is restarted and rechecked, candidate files are removed, and the
-prior configuration remains active.
+If candidate activation is attempted and the update fails, the installer tries to
+remove candidate supervision, retains the candidate files, and does not restart
+the previous version. The recorded active version may therefore not be running.
+Preserve the installation and profile state; do not restart an older runtime
+without establishing compatibility with the current state. This exception handling
+does not provide journaled recovery or protect against an interrupted process or
+power loss.
 
 Rollback selects the recorded previous version by default, or one exact retained
 version:

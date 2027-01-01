@@ -654,11 +654,19 @@ try {
     if ([string]$state.activeVersion -cne $baselineVersion) {
         throw 'Failed update did not retain the previous active version.'
     }
-    $status = Invoke-Installer -Installer $installer -Arguments @{
-        Action = 'Status'
-        DataRoot = $dataRoot
+    $statusFailed = $false
+    try {
+        [void](Invoke-Installer -Installer $installer -Arguments @{
+            Action = 'Status'
+            DataRoot = $dataRoot
+        })
     }
-    Assert-InstallerAction -Result $status -Action Healthy -Version $baselineVersion
+    catch {
+        $statusFailed = $true
+    }
+    if (-not $statusFailed) {
+        throw 'Failed update unexpectedly left a healthy supervised runtime.'
+    }
     if (
         @(Get-KonclavePluginRecords).Count -ne 1 -or
         -not (Test-Path -LiteralPath (
@@ -667,8 +675,9 @@ try {
     ) {
         throw 'Status changed installer-owned Agent Plugin state.'
     }
-    Write-Output 'lifecycle: previous runtime restored'
+    Write-Output 'lifecycle: failed candidate and previous runtime stopped'
 
+    # The substituted executable above did not open or modify the profile.
     $updatedAgain = Invoke-Installer -Installer $installer -Arguments @{
         Action = 'Update'
         ReleaseDirectory = $candidateRelease

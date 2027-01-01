@@ -294,59 +294,115 @@ try {
     }
 
     $events = [Collections.Generic.List[string]]::new()
-    $managerInvoker = {
-        param($Action, $InstallRoot, $ConfigPath)
-        $events.Add("$Action|$InstallRoot")
-    }.GetNewClosure()
-    $healthInvoker = {
-        param($InstallRoot, $InstallationPaths)
-        $events.Add("Health|$InstallRoot")
-        if ($InstallRoot -ceq [string]$tarInstall.root) {
-            throw 'synthetic candidate health failure'
-        }
-    }.GetNewClosure()
-    $stateWriter = {
-        param($StatePath, $NextState)
-        throw 'failed update must not publish state'
-    }
-    $candidateRemover = {
-        param($InstallationPaths, $Version)
-        $events.Add("Remove|$Version")
-    }.GetNewClosure()
     $updateDecision = Resolve-InstallationLifecycle `
         -Action Update `
         -State $state `
         -Candidate $tarRecord
-    Assert-RuntimeCheckFails {
-        Invoke-TransactionalRuntimeSwitch `
-            -Paths $paths `
-            -State $state `
-            -Decision $updateDecision `
-            -CandidateRecord $tarRecord `
-            -CandidateRoot $tarInstall.root `
-            -CandidateCreated $true `
-            -ManagerInvoker $managerInvoker `
-            -HealthInvoker $healthInvoker `
-            -StateWriter $stateWriter `
-            -CandidateRemover $candidateRemover
-    } 'an unhealthy update'
-    $expectedEvents = [string[]]@(
-        "Uninstall|$($zipInstall.root)",
-        "Install|$($tarInstall.root)",
-        "Health|$($tarInstall.root)",
-        "Uninstall|$($tarInstall.root)",
-        "Install|$($zipInstall.root)",
-        "Health|$($zipInstall.root)",
-        'Remove|0.2.0'
+    $switchCases = @(
+        @{
+            name = 'candidate health'
+            failedManagerEvent = ''
+            candidateHealthFails = $true
+            errors = @('synthetic candidate health failure')
+            events = @(
+                "Uninstall|$($zipInstall.root)", "Install|$($tarInstall.root)",
+                "Health|$($tarInstall.root)", "Uninstall|$($tarInstall.root)"
+            )
+        },
+        @{
+            name = 'partial candidate installation'
+            failedManagerEvent = "Install|$($tarInstall.root)"
+            candidateHealthFails = $false
+            errors = @('synthetic manager failure')
+            events = @(
+                "Uninstall|$($zipInstall.root)", "Install|$($tarInstall.root)",
+                "Uninstall|$($tarInstall.root)"
+            )
+        },
+        @{
+            name = 'state publication'
+            failedManagerEvent = ''
+            candidateHealthFails = $false
+            errors = @('synthetic state publication failure')
+            events = @(
+                "Uninstall|$($zipInstall.root)", "Install|$($tarInstall.root)",
+                "Health|$($tarInstall.root)", "Uninstall|$($tarInstall.root)"
+            )
+        },
+        @{
+            name = 'previous runtime stop'
+            failedManagerEvent = "Uninstall|$($zipInstall.root)"
+            candidateHealthFails = $false
+            errors = @('synthetic manager failure')
+            events = @(
+                "Uninstall|$($zipInstall.root)", "Install|$($zipInstall.root)",
+                "Health|$($zipInstall.root)", 'Remove|0.2.0'
+            )
+        },
+        @{
+            name = 'candidate stop'
+            failedManagerEvent = "Uninstall|$($tarInstall.root)"
+            candidateHealthFails = $true
+            errors = @(
+                'synthetic candidate health failure', 'synthetic manager failure',
+                'candidate may still be running'
+            )
+            events = @(
+                "Uninstall|$($zipInstall.root)", "Install|$($tarInstall.root)",
+                "Health|$($tarInstall.root)", "Uninstall|$($tarInstall.root)"
+            )
+        }
     )
-    if (
-        @(Compare-Object `
-            ([string[]]$events) `
-            $expectedEvents `
-            -CaseSensitive `
-            -SyncWindow 0).Count -gt 0
-    ) {
-        throw 'Failed update did not restore the previous runnable version.'
+    foreach ($case in $switchCases) {
+        $events.Clear()
+        $managerInvoker = {
+            param($Action, $InstallRoot, $ConfigPath)
+            $event = "$Action|$InstallRoot"
+            $events.Add($event)
+            if ($event -ceq [string]$case.failedManagerEvent) {
+                throw 'synthetic manager failure'
+            }
+        }.GetNewClosure()
+        $healthInvoker = {
+            param($InstallRoot, $InstallationPaths)
+            $events.Add("Health|$InstallRoot")
+            if ($case.candidateHealthFails -and $InstallRoot -ceq [string]$tarInstall.root) {
+                throw 'synthetic candidate health failure'
+            }
+        }.GetNewClosure()
+        $stateWriter = {
+            param($StatePath, $NextState)
+            throw 'synthetic state publication failure'
+        }
+        $candidateRemover = {
+            param($InstallationPaths, $Version)
+            $events.Add("Remove|$Version")
+        }.GetNewClosure()
+        $reportedFailure = ''
+        try {
+            Invoke-TransactionalRuntimeSwitch `
+                -Paths $paths `
+                -State $state `
+                -Decision $updateDecision `
+                -CandidateRecord $tarRecord `
+                -CandidateRoot $tarInstall.root `
+                -CandidateCreated $true `
+                -ManagerInvoker $managerInvoker `
+                -HealthInvoker $healthInvoker `
+                -StateWriter $stateWriter `
+                -CandidateRemover $candidateRemover
+        }
+        catch {
+            $reportedFailure = $_.Exception.Message
+        }
+        foreach ($expectedError in $case.errors) {
+            if (-not $reportedFailure.Contains($expectedError)) {
+                throw "Switch case '$($case.name)' did not report '$expectedError'."
+            }
+        }
+        if (@(Compare-Object ([string[]]$events) ([string[]]$case.events) -CaseSensitive -SyncWindow 0).Count -gt 0) {
+            throw "Switch case '$($case.name)' produced unexpected manager actions."
+        }
     }
 
     $legacyRoot = Join-Path $root 'initialization-legacy'

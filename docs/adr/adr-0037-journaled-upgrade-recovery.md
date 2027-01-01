@@ -17,8 +17,7 @@ superseded_by: []
 
 ## Context and scope
 
-The installer switches the supervised executable and restarts the previous
-executable when the new one fails its health check. That switch is not an atomic
+The installer switches the supervised executable. That switch is not an atomic
 transaction with the authorization and profile databases. Opening a profile can
 perform one-way schema changes; a healthy new service can also exchange messages
 before the installer records the switch. Restoring an earlier database snapshot
@@ -32,10 +31,10 @@ defense, portable key export, or transfer of relay history.
 
 ## Verified facts and assumptions
 
-- The installer currently uninstalls supervision for the active version, installs
-  the candidate, waits for health, and then writes installation state. Its catch
-  handler can restart the previous runtime, but it does not journal process
-  interruption or restore migrated state.
+- The installer uninstalls supervision for the active version, installs the
+  candidate, waits for health, and then writes installation state. After candidate
+  activation is attempted, its catch handler does not restart the previous runtime.
+  It does not journal process interruption or restore migrated state.
 - The existing owner-only installer text writer replaces files by rename, but
   does not explicitly flush file and directory updates to durable storage. Its
   current contract alone does not establish a crash-durable journal.
