@@ -10,28 +10,26 @@ jobs:
   upgrade-migration-conformance:
     name: Upgrade migration conformance
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - name: Verify upgrade migration decisions
-        shell: pwsh
+      - name: Install Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          components: rustfmt, clippy
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: upgrade-journal-conformance
+          cache-on-failure: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Verify upgrade journal
+        shell: bash
         run: |
-          $ErrorActionPreference = 'Stop'
-          foreach ($path in @(
-            'scripts/installation/UpgradeMigration.Functions.ps1',
-            'scripts/installation/Test-UpgradeMigration.ps1'
-          )) {
-            $errors = $null
-            [void][Management.Automation.Language.Parser]::ParseFile(
-              $path,
-              [ref]$null,
-              [ref]$errors
-            )
-            if ($errors.Count -ne 0) {
-              throw "$path contains PowerShell parse errors."
-            }
-          }
-          ./scripts/installation/Test-UpgradeMigration.ps1
+          set -euo pipefail
+          cargo fmt --package KonclaveUpgradeJournal -- --check
+          cargo test --locked --package KonclaveUpgradeJournal
+          cargo clippy --locked --package KonclaveUpgradeJournal --all-targets -- -D warnings
