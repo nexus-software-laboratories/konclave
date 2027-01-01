@@ -48,6 +48,10 @@ defense, portable key export, or transfer of relay history.
 - The profile store opens under an exclusive profile lock and can migrate on open.
   The application and MLS databases are separate. The authorization database has
   its own schema and transactional migration.
+- Released runtimes do not coordinate with the proposed installation-wide upgrade
+  lock. Evidence is not yet available that removing their supervision persists
+  across a system crash or power loss, so a restarted supervisor cannot be assumed
+  unable to reopen affected profiles.
 - Windows native profile keys are protected by user-scoped DPAPI files. Existing
   profiles without those files fail closed; automatic conversion from Credential
   Manager is not supported.
@@ -77,7 +81,9 @@ installation-wide exclusive lock and uses a durable, owner-protected journal to
 coordinate an offline upgrade. A non-mutating preview validates the exact
 candidate and identifies unsupported or unsafe state without opening a store
 through a path that migrates it, creates custody, or replaces authority. Unknown
-or unqualified combinations are refused.
+or unqualified combinations are refused. The lock alone does not exclude released
+runtimes that do not honor it; their supervision and profile ownership must be
+controlled across the supported interruption boundary.
 
 Before any state mutation, the installer records the operation and its exact
 source and target, stops and removes old supervision, and establishes exclusive
