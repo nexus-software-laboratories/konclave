@@ -621,9 +621,9 @@ function createDeliveryCoordinator(options) {
     }
   };
 }
-function reportFailure(diagnostics, response) {
+function reportFailure(diagnostics2, response) {
   if (response.kind === "failure") {
-    diagnostics.error(`Konclave rejected a delivery transition: ${response.code}`);
+    diagnostics2.error(`Konclave rejected a delivery transition: ${response.code}`);
   }
 }
 function describeError(error) {
@@ -777,11 +777,11 @@ function startDeliveryRuntime(options) {
     }
   };
 }
-function enqueue(coordinator, events, diagnostics) {
+function enqueue(coordinator, events, diagnostics2) {
   try {
     coordinator.enqueue(events);
   } catch {
-    diagnostics.error("Konclave could not queue a delivery.");
+    diagnostics2.error("Konclave could not queue a delivery.");
   }
 }
 
@@ -13648,7 +13648,7 @@ function createDegradedExtensionJoinConfig(output) {
     mcpServers: {}
   };
 }
-function attachExtension(session, diagnostics, processController, timers = defaultTimers, policyGate) {
+function attachExtension(session, diagnostics2, processController2, timers = defaultTimers, policyGate) {
   const state = createExtensionState();
   const pendingTimers = /* @__PURE__ */ new Set();
   const unsubscriptions = [];
@@ -13678,7 +13678,7 @@ function attachExtension(session, diagnostics, processController, timers = defau
       startupIdleHandle = void 0;
     }
     void delivery?.markIdle().catch((error) => {
-      diagnostics.error(`Konclave delivery failed after idle: ${formatError(error)}`);
+      diagnostics2.error(`Konclave delivery failed after idle: ${formatError(error)}`);
     });
   };
   const scheduleStartupIdle = () => {
@@ -13693,7 +13693,7 @@ function attachExtension(session, diagnostics, processController, timers = defau
       }
       sessionActivity = "idle";
       void delivery?.markIdle().catch((error) => {
-        diagnostics.error(`Konclave delivery failed after startup idle: ${formatError(error)}`);
+        diagnostics2.error(`Konclave delivery failed after startup idle: ${formatError(error)}`);
       });
     }, startupIdleGraceMilliseconds);
     startupIdleHandle = handle;
@@ -13718,7 +13718,7 @@ function attachExtension(session, diagnostics, processController, timers = defau
       unsubscribe?.();
     }
     for (const [signal, handler] of signalHandlers) {
-      processController.offSignal(signal, handler);
+      processController2.offSignal(signal, handler);
     }
     signalHandlers.clear();
   };
@@ -13735,7 +13735,7 @@ function attachExtension(session, diagnostics, processController, timers = defau
       const handle = timers.setTimeout(() => {
         cancelTimer(handle);
         void session.send(message).catch((error) => {
-          diagnostics.error(`Scheduled session.send() failed: ${formatError(error)}`);
+          diagnostics2.error(`Scheduled session.send() failed: ${formatError(error)}`);
         });
       }, normalizeDelay(delayMs));
       pendingTimers.add(handle);
@@ -13752,7 +13752,7 @@ function attachExtension(session, diagnostics, processController, timers = defau
       deliveryDisposals.push(disposeDelivery);
       if (sessionActivity === "idle") {
         void coordinator.markIdle().catch((error) => {
-          diagnostics.error(`Konclave delivery failed after idle: ${formatError(error)}`);
+          diagnostics2.error(`Konclave delivery failed after idle: ${formatError(error)}`);
         });
       } else if (sessionActivity === "active") {
         coordinator.markActive();
@@ -13812,7 +13812,7 @@ function attachExtension(session, diagnostics, processController, timers = defau
     session.on("session.error", (event2) => {
       const errorEvent = event2;
       state.lastErrorMessage = errorEvent.data.message;
-      diagnostics.error(
+      diagnostics2.error(
         `Copilot session error [${errorEvent.data.errorType}]: ${errorEvent.data.message}`
       );
     })
@@ -13822,7 +13822,7 @@ function attachExtension(session, diagnostics, processController, timers = defau
       const shutdownEvent = event2;
       state.lastShutdownType = shutdownEvent.data.shutdownType ?? null;
       if (shutdownEvent.data.errorReason) {
-        diagnostics.error(`Copilot session shutdown: ${shutdownEvent.data.errorReason}`);
+        diagnostics2.error(`Copilot session shutdown: ${shutdownEvent.data.errorReason}`);
       }
       dispose();
     })
@@ -13831,21 +13831,26 @@ function attachExtension(session, diagnostics, processController, timers = defau
     const handler = () => {
       dispose();
       void session.disconnect().catch((error) => {
-        diagnostics.error(`Failed to disconnect Copilot session: ${formatError(error)}`);
-        processController.setExitCode(1);
+        diagnostics2.error(`Failed to disconnect Copilot session: ${formatError(error)}`);
+        processController2.setExitCode(1);
       });
     };
     signalHandlers.set(signal, handler);
-    processController.onSignal(signal, handler);
+    processController2.onSignal(signal, handler);
   }
   return controller;
 }
 
 // src/extension.ts
-await bootExtension({
-  diagnostics: createStderrDiagnostics(),
+var diagnostics = createStderrDiagnostics();
+var processController = createProcessController();
+void bootExtension({
+  diagnostics,
   joinSession,
-  processController: createProcessController()
+  processController
+}).catch(() => {
+  diagnostics.error("Konclave extension initialization failed.");
+  processController.setExitCode(1);
 });
 /*! Bundled license information:
 
