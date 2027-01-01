@@ -4,7 +4,7 @@ import { backup, DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
-const [phase, installation, data, source, destination, count] = process.argv.slice(2);
+const [phase, installation, data, source, destination, count, schema] = process.argv.slice(2);
 const profileCount = Number(count);
 let stage = 'setup';
 
@@ -157,6 +157,18 @@ async function exercise() {
       const { device_id } = await client.request('get_identity', {});
       check(/^[a-f0-9]{64}$/.test(device_id));
       devices.push(device_id);
+      if (phase === 'prepare-upgrade' || phase === 'finish-upgrade') {
+        const expected = Number(schema);
+        check(Number.isSafeInteger(expected) && expected > 0);
+        const db = new DatabaseSync(join(data, 'profiles', profile, 'profile.sqlite'), {
+          readOnly: true,
+        });
+        try {
+          check(db.prepare('PRAGMA user_version').get().user_version === expected);
+        } finally {
+          db.close();
+        }
+      }
     }
     check(new Set(devices).size === profileCount);
     let grant = null;

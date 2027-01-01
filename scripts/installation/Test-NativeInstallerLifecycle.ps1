@@ -5,6 +5,8 @@ param(
     [string]$Repository = 'nexus-software-laboratories/konclave',
     [string]$BaselineTag = 'v0.1.0',
     [string]$CandidateTag = 'v0.1.27',
+    [int]$BaselineProfileSchema = 0,
+    [int]$CandidateProfileSchema = 0,
     [switch]$UseCandidateInstaller,
     [switch]$RelayCutoverOnly,
     [switch]$PopulatedUpgradeOnly
@@ -24,6 +26,11 @@ if (($RelayCutoverOnly -or $PopulatedUpgradeOnly) -and (
 }
 if ($RelayCutoverOnly -and $PopulatedUpgradeOnly) {
     throw 'Select only one populated acceptance scenario.'
+}
+if ($PopulatedUpgradeOnly -and (
+    $BaselineProfileSchema -le 0 -or $CandidateProfileSchema -le 0
+)) {
+    throw 'Populated upgrade acceptance requires both expected profile schema versions.'
 }
 $baselineMatch = [regex]::Match($BaselineTag, '^v([0-9]+\.[0-9]+\.[0-9]+)$')
 $candidateMatch = [regex]::Match($CandidateTag, '^v([0-9]+\.[0-9]+\.[0-9]+)$')
@@ -443,7 +450,10 @@ try {
         }
         $grantProbe = Start-GrantReconnectProbe -InstallRoot $managerInstallRoot -DataRoot $dataRoot
         try {
-            $before = Invoke-InstalledRelayProbe -Phase 'prepare-upgrade' @probe
+            $before = Invoke-InstalledRelayProbe `
+                -Phase 'prepare-upgrade' `
+                -ExpectedProfileSchema $BaselineProfileSchema `
+                @probe
             $updated = Invoke-Installer -Installer $installer -Arguments @{
                 Action = 'Update'
                 ReleaseDirectory = $candidateRelease
@@ -458,7 +468,11 @@ try {
             $probe.InstallRoot = $managerInstallRoot
             $grantProbe.StandardInput.WriteLine('verify')
             Receive-GrantReconnectSignal -Process $grantProbe -Expected 'verified'
-            if ((Invoke-InstalledRelayProbe -Phase 'finish-upgrade' @probe) -cne $before) {
+            $after = Invoke-InstalledRelayProbe `
+                -Phase 'finish-upgrade' `
+                -ExpectedProfileSchema $CandidateProfileSchema `
+                @probe
+            if ($after -cne $before) {
                 throw 'Upgrade changed the profile identities, conversation, or relay principals.'
             }
             $grantProbe.StandardInput.WriteLine('stop')

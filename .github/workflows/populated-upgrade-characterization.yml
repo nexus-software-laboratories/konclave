@@ -16,10 +16,16 @@ jobs:
         include:
           - baseline: v0.1.28
             candidate: v0.1.29
+            baseline_schema: 23
+            candidate_schema: 24
           - baseline: v0.1.28
             candidate: v0.1.35
+            baseline_schema: 23
+            candidate_schema: 24
           - baseline: v0.1.34
             candidate: v0.1.35
+            baseline_schema: 24
+            candidate_schema: 24
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
@@ -44,8 +50,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BASELINE_TAG: ${{ matrix.baseline }}
           CANDIDATE_TAG: ${{ matrix.candidate }}
+          BASELINE_SCHEMA: ${{ matrix.baseline_schema }}
+          CANDIDATE_SCHEMA: ${{ matrix.candidate_schema }}
         run: |
           ./scripts/installation/Test-NativeInstallerLifecycle.ps1 `
             -PopulatedUpgradeOnly `
             -BaselineTag $env:BASELINE_TAG `
-            -CandidateTag $env:CANDIDATE_TAG
+            -CandidateTag $env:CANDIDATE_TAG `
+            -BaselineProfileSchema $env:BASELINE_SCHEMA `
+            -CandidateProfileSchema $env:CANDIDATE_SCHEMA
