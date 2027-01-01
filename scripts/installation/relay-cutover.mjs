@@ -27,6 +27,28 @@ function principals(directory) {
   }
 }
 
+function retainedGrant(directory, profile) {
+  const db = new DatabaseSync(join(directory, 'service', 'konclave-local-authorization.sqlite3'), {
+    readOnly: true,
+  });
+  try {
+    const rows = db
+      .prepare(`
+        SELECT hex(grant_id) AS grant_id, hex(issuer_key_id) AS issuer_key_id,
+          issuer_key_version, hex(session_public_key) AS session_public_key,
+          harness, evidence_bits, policy_version, issued_at_unix_milliseconds,
+          expires_at_unix_milliseconds, capabilities
+        FROM authorization_grant
+        WHERE profile_id = ? AND state = 1 AND expires_at_unix_milliseconds > ?
+      `)
+      .all(profile, Date.now());
+    check(rows.length === 1);
+    return rows[0];
+  } finally {
+    db.close();
+  }
+}
+
 function provisionRoutes() {
   // Only the test relay's opaque data is transferred. Its independent enrollment
   // records must survive abort and exact registration retry unchanged.
@@ -100,8 +122,17 @@ async function exercise() {
       devices.push(device_id);
     }
     check(new Set(devices).size === profileCount);
+    let grant = null;
     if (phase === 'prepare-upgrade' || phase === 'finish-upgrade') {
       stage = 'authorization';
+      const retainedProfile = 'session-000000000000000000000002';
+      await clients[2].retire();
+      clients[2] = null;
+      if (preparing) {
+        const retained = await connectInstalledService(environment, moduleDir, retainedProfile);
+        retained.close();
+      }
+      grant = retainedGrant(data, retainedProfile);
       let denied = false;
       try {
         const suspended = await connectInstalledService(
@@ -169,9 +200,10 @@ async function exercise() {
       devices,
       conversation_id,
       principals(phase === 'destination' ? destination : source),
+      grant,
     ]);
   } finally {
-    await Promise.all(clients.map((client) => client.retire()));
+    await Promise.all(clients.filter(Boolean).map((client) => client.retire()));
   }
 }
 
