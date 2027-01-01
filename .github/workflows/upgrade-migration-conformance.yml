@@ -33,3 +33,28 @@ jobs:
           cargo fmt --package KonclaveUpgradeJournal -- --check
           cargo test --locked --package KonclaveUpgradeJournal
           cargo clippy --locked --package KonclaveUpgradeJournal --all-targets -- -D warnings
+
+  upgrade-journal-platform:
+    name: Upgrade journal (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-latest, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install Rust
+        uses: ./.github/actions/setup-rust
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: upgrade-journal-${{ matrix.runner }}
+          cache-on-failure: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Verify upgrade journal
+        shell: bash
+        run: cargo test --locked --package KonclaveUpgradeJournal
