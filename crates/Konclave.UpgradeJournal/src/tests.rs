@@ -1,7 +1,15 @@
 use KonclaveSecretStorage::ensure_owner_protected_directory;
 use rusqlite::Connection;
 
-use super::{Event, Journal, JournalError, Phase, Recovery, recovery, transition};
+use super::{Event, Journal, JournalError, Phase, Recovery, Release, recovery, transition};
+
+fn release(version: &str) -> Release<'_> {
+    Release {
+        version,
+        artifact_sha256: [if version == "0.1.28" { 1 } else { 2 }; 32],
+        target: "x86_64-pc-windows-msvc",
+    }
+}
 
 const PHASES: [Phase; 10] = [
     Phase::Planned,
@@ -92,7 +100,7 @@ fn committed_phases_survive_reopen_and_activation_forbids_restore() {
     let root = tempfile::tempdir().unwrap();
     let directory = root.path().join("journal");
     ensure_owner_protected_directory(&directory).unwrap();
-    drop(Journal::create(&directory, "0.1.28", "0.1.29").unwrap());
+    drop(Journal::create(&directory, release("0.1.28"), release("0.1.29")).unwrap());
     let sequence = [
         (Event::ServiceStopped, Phase::Quiesced),
         (Event::SnapshotVerified, Phase::BackedUp),
@@ -101,10 +109,10 @@ fn committed_phases_survive_reopen_and_activation_forbids_restore() {
         (Event::StartActivation, Phase::Activating),
     ];
     for (event, expected) in sequence {
-        let mut journal = Journal::open(&directory, "0.1.28", "0.1.29").unwrap();
+        let mut journal = Journal::open(&directory, release("0.1.28"), release("0.1.29")).unwrap();
         assert_eq!(journal.advance(event).unwrap(), expected);
     }
-    let mut journal = Journal::open(&directory, "0.1.28", "0.1.29").unwrap();
+    let mut journal = Journal::open(&directory, release("0.1.28"), release("0.1.29")).unwrap();
     assert_eq!(journal.phase().unwrap(), Phase::Activating);
     assert_eq!(recovery(journal.phase().unwrap()), Recovery::ResumeTarget);
     assert!(matches!(
@@ -119,7 +127,7 @@ fn interrupted_restore_remains_retryable_after_reopen() {
     let root = tempfile::tempdir().unwrap();
     let directory = root.path().join("journal");
     ensure_owner_protected_directory(&directory).unwrap();
-    let mut journal = Journal::create(&directory, "0.1.28", "0.1.29").unwrap();
+    let mut journal = Journal::create(&directory, release("0.1.28"), release("0.1.29")).unwrap();
     for event in [
         Event::ServiceStopped,
         Event::SnapshotVerified,
@@ -129,7 +137,7 @@ fn interrupted_restore_remains_retryable_after_reopen() {
         journal.advance(event).unwrap();
     }
     drop(journal);
-    let mut journal = Journal::open(&directory, "0.1.28", "0.1.29").unwrap();
+    let mut journal = Journal::open(&directory, release("0.1.28"), release("0.1.29")).unwrap();
     assert_eq!(journal.phase().unwrap(), Phase::Restoring);
     assert_eq!(
         recovery(journal.phase().unwrap()),
@@ -146,8 +154,12 @@ fn committed_intent_survives_abrupt_exit() {
     const DIRECTORY: &str = "KONCLAVE_UPGRADE_JOURNAL_TEST_DIRECTORY";
     const ACTIVATE: &str = "KONCLAVE_UPGRADE_JOURNAL_TEST_ACTIVATE";
     if let Some(directory) = std::env::var_os(DIRECTORY) {
-        let mut journal =
-            Journal::create(std::path::Path::new(&directory), "0.1.28", "0.1.29").unwrap();
+        let mut journal = Journal::create(
+            std::path::Path::new(&directory),
+            release("0.1.28"),
+            release("0.1.29"),
+        )
+        .unwrap();
         for event in [
             Event::ServiceStopped,
             Event::SnapshotVerified,
@@ -177,7 +189,7 @@ fn committed_intent_survives_abrupt_exit() {
             child.env_remove(ACTIVATE);
         }
         assert!(child.status().unwrap().success());
-        let journal = Journal::open(&directory, "0.1.28", "0.1.29").unwrap();
+        let journal = Journal::open(&directory, release("0.1.28"), release("0.1.29")).unwrap();
         assert_eq!(journal.phase().unwrap(), expected);
         assert_eq!(
             recovery(expected),
@@ -195,7 +207,7 @@ fn failed_sqlite_write_does_not_report_a_transition() {
     let root = tempfile::tempdir().unwrap();
     let directory = root.path().join("journal");
     ensure_owner_protected_directory(&directory).unwrap();
-    let mut journal = Journal::create(&directory, "0.1.28", "0.1.29").unwrap();
+    let mut journal = Journal::create(&directory, release("0.1.28"), release("0.1.29")).unwrap();
     journal
         .connection
         .pragma_update(None, "query_only", "ON")
@@ -205,7 +217,7 @@ fn failed_sqlite_write_does_not_report_a_transition() {
         Err(JournalError::StorageUnavailable)
     ));
     drop(journal);
-    let journal = Journal::open(&directory, "0.1.28", "0.1.29").unwrap();
+    let journal = Journal::open(&directory, release("0.1.28"), release("0.1.29")).unwrap();
     assert_eq!(journal.phase().unwrap(), Phase::Planned);
 }
 
@@ -215,32 +227,48 @@ fn conflicts_locks_and_invalid_storage_fail_closed() {
     let directory = root.path().join("journal");
     ensure_owner_protected_directory(&directory).unwrap();
     assert!(matches!(
-        Journal::create(&directory, "", "0.1.29"),
+        Journal::create(&directory, release(""), release("0.1.29")),
         Err(JournalError::InvalidJournal)
     ));
     assert!(matches!(
-        Journal::open(&directory, "0.1.28", "0.1.29"),
+        Journal::open(&directory, release("0.1.28"), release("0.1.29")),
         Err(JournalError::InvalidJournal)
     ));
     assert!(!directory.join("upgrade.sqlite3").exists());
-    let journal = Journal::create(&directory, "0.1.28", "0.1.29").unwrap();
+    let journal = Journal::create(&directory, release("0.1.28"), release("0.1.29")).unwrap();
     assert!(matches!(
-        Journal::open(&directory, "0.1.28", "0.1.29"),
+        Journal::open(&directory, release("0.1.28"), release("0.1.29")),
         Err(JournalError::Locked)
     ));
     drop(journal);
     assert!(matches!(
-        Journal::create(&directory, "0.1.28", "0.1.29"),
+        Journal::create(&directory, release("0.1.28"), release("0.1.29")),
         Err(JournalError::OperationConflict)
     ));
     assert!(matches!(
-        Journal::open(&directory, "0.1.28", "0.1.30"),
+        Journal::open(&directory, release("0.1.28"), release("0.1.30")),
         Err(JournalError::OperationConflict)
+    ));
+    let different_artifact = Release {
+        artifact_sha256: [9; 32],
+        ..release("0.1.29")
+    };
+    assert!(matches!(
+        Journal::open(&directory, release("0.1.28"), different_artifact),
+        Err(JournalError::OperationConflict)
+    ));
+    let different_platform = Release {
+        target: "x86_64-unknown-linux-gnu",
+        ..release("0.1.29")
+    };
+    assert!(matches!(
+        Journal::open(&directory, release("0.1.28"), different_platform),
+        Err(JournalError::InvalidJournal)
     ));
     let sidecar = directory.join("upgrade.sqlite3-wal");
     std::fs::write(&sidecar, b"unexpected").unwrap();
     assert!(matches!(
-        Journal::open(&directory, "0.1.28", "0.1.29"),
+        Journal::open(&directory, release("0.1.28"), release("0.1.29")),
         Err(JournalError::InvalidJournal)
     ));
     std::fs::remove_file(sidecar).unwrap();
@@ -248,11 +276,15 @@ fn conflicts_locks_and_invalid_storage_fail_closed() {
     connection.pragma_update(None, "user_version", 99).unwrap();
     drop(connection);
     assert!(matches!(
-        Journal::open(&directory, "0.1.28", "0.1.29"),
+        Journal::open(&directory, release("0.1.28"), release("0.1.29")),
         Err(JournalError::InvalidJournal)
     ));
     assert!(matches!(
-        Journal::create(&root.path().join("missing"), "0.1.28", "0.1.29"),
+        Journal::create(
+            &root.path().join("missing"),
+            release("0.1.28"),
+            release("0.1.29")
+        ),
         Err(JournalError::StorageUnavailable)
     ));
 }

@@ -146,6 +146,20 @@ pub enum JournalError {
     StorageUnavailable,
 }
 
+/// One verified release artifact participating in the operation.
+///
+/// The caller verifies the artifact and supplies its recorded digest and target;
+/// constructing this value does not authenticate a publisher.
+#[derive(Clone, Copy)]
+pub struct Release<'a> {
+    /// Canonical three-part release version.
+    pub version: &'a str,
+    /// SHA-256 digest of the platform-specific release artifact.
+    pub artifact_sha256: [u8; 32],
+    /// Platform target from the verified release record.
+    pub target: &'a str,
+}
+
 /// An exclusively locked, owner-protected journal for one upgrade operation.
 ///
 /// The caller must separately quiesce the service, own every affected profile,
@@ -160,7 +174,8 @@ impl Journal {
     /// Creates a journal for a new operation.
     ///
     /// `directory` must already be an owner-protected directory. The operation
-    /// versions must differ. An existing journal is never replaced.
+    /// versions must differ and the platform targets must match. An existing
+    /// journal is never replaced.
     ///
     /// # Errors
     ///
@@ -168,10 +183,10 @@ impl Journal {
     /// lock contention, unsafe storage, or a SQLite failure.
     pub fn create(
         directory: &Path,
-        source_version: &str,
-        target_version: &str,
+        source: Release<'_>,
+        target: Release<'_>,
     ) -> Result<Self, JournalError> {
-        Self::open_inner(directory, source_version, target_version, true)
+        Self::open_inner(directory, source, target, true)
     }
 
     /// Opens an existing journal for the exact operation.
@@ -184,21 +199,23 @@ impl Journal {
     /// operation metadata that does not match the stored journal.
     pub fn open(
         directory: &Path,
-        source_version: &str,
-        target_version: &str,
+        source: Release<'_>,
+        target: Release<'_>,
     ) -> Result<Self, JournalError> {
-        Self::open_inner(directory, source_version, target_version, false)
+        Self::open_inner(directory, source, target, false)
     }
 
     fn open_inner(
         directory: &Path,
-        source_version: &str,
-        target_version: &str,
+        source: Release<'_>,
+        target: Release<'_>,
         create: bool,
     ) -> Result<Self, JournalError> {
-        if !valid_version(source_version)
-            || !valid_version(target_version)
-            || source_version == target_version
+        if !valid_version(source.version)
+            || !valid_version(target.version)
+            || source.version == target.version
+            || !valid_target(source.target)
+            || source.target != target.target
         {
             return Err(JournalError::InvalidJournal);
         }
@@ -284,8 +301,11 @@ impl Journal {
                 .execute_batch(
                     "CREATE TABLE upgrade_journal (
                         singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-                        source TEXT NOT NULL CHECK (length(source) BETWEEN 1 AND 64),
-                        target TEXT NOT NULL CHECK (length(target) BETWEEN 1 AND 64),
+                        source_version TEXT NOT NULL CHECK (length(source_version) BETWEEN 1 AND 64),
+                        source_digest BLOB NOT NULL CHECK (length(source_digest) = 32),
+                        target_version TEXT NOT NULL CHECK (length(target_version) BETWEEN 1 AND 64),
+                        target_digest BLOB NOT NULL CHECK (length(target_digest) = 32),
+                        platform TEXT NOT NULL CHECK (length(platform) BETWEEN 1 AND 128),
                         phase INTEGER NOT NULL CHECK (phase BETWEEN 1 AND 10)
                     );
                     PRAGMA user_version = 1;",
@@ -293,8 +313,15 @@ impl Journal {
                 .map_err(|_| JournalError::StorageUnavailable)?;
             transaction
                 .execute(
-                    "INSERT INTO upgrade_journal VALUES (1, ?1, ?2, ?3)",
-                    params![source_version, target_version, Phase::Planned as i64],
+                    "INSERT INTO upgrade_journal VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        source.version,
+                        source.artifact_sha256.as_slice(),
+                        target.version,
+                        target.artifact_sha256.as_slice(),
+                        target.target,
+                        Phase::Planned as i64
+                    ],
                 )
                 .map_err(|_| JournalError::StorageUnavailable)?;
             transaction
@@ -304,17 +331,24 @@ impl Journal {
             return Err(JournalError::InvalidJournal);
         }
         drop(open_owner_protected_file(&path).map_err(|_| JournalError::StorageUnavailable)?);
-        let record: Option<(String, String, i64)> = connection
+        let record: Option<(i64, bool)> = connection
             .query_row(
-                "SELECT source, target, phase FROM upgrade_journal
-                 WHERE singleton = 1 AND length(source) <= 64 AND length(target) <= 64",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                "SELECT phase, source_version = ?1 AND source_digest = ?2
+                    AND target_version = ?3 AND target_digest = ?4 AND platform = ?5
+                 FROM upgrade_journal WHERE singleton = 1",
+                params![
+                    source.version,
+                    source.artifact_sha256.as_slice(),
+                    target.version,
+                    target.artifact_sha256.as_slice(),
+                    target.target
+                ],
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()
             .map_err(|_| JournalError::InvalidJournal)?;
-        let (source, target, phase) = record.ok_or(JournalError::InvalidJournal)?;
-        if source != source_version || target != target_version {
+        let (phase, matches) = record.ok_or(JournalError::InvalidJournal)?;
+        if !matches {
             return Err(JournalError::OperationConflict);
         }
         Phase::try_from(phase)?;
@@ -380,11 +414,23 @@ impl Journal {
 }
 
 fn valid_version(value: &str) -> bool {
+    let mut parts = value.split('.');
+    value.len() <= 64
+        && (0..3).all(|_| {
+            parts
+                .next()
+                .is_some_and(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+        })
+        && parts.next().is_none()
+}
+
+fn valid_target(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 64
+        && value.len() <= 128
+        && value.as_bytes()[0].is_ascii_alphanumeric()
         && value
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'+'))
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
 #[cfg(test)]
