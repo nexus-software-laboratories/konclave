@@ -132,6 +132,10 @@ fn owner_protected_journal_accepts_a_symlinked_ancestor() {
     ensure_owner_protected_directory(&directory).unwrap();
     let alias = root.path().join("alias");
     std::os::unix::fs::symlink(&real, &alias).unwrap();
+    assert!(matches!(
+        Journal::create(&alias, release("0.1.28"), release("0.1.29")),
+        Err(JournalError::StorageUnavailable)
+    ));
     let aliased_directory = alias.join("journal");
     let journal =
         Journal::create(&aliased_directory, release("0.1.28"), release("0.1.29")).unwrap();

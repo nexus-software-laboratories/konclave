@@ -252,8 +252,14 @@ impl Journal {
                 Err(_) => return Err(JournalError::StorageUnavailable),
             }
         }
+        #[cfg(unix)]
+        let sqlite_path = std::fs::canonicalize(directory)
+            .map_err(|_| JournalError::StorageUnavailable)?
+            .join("upgrade.sqlite3");
+        #[cfg(not(unix))]
+        let sqlite_path = path.clone();
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-        let mut connection = Connection::open_with_flags(&path, flags)
+        let mut connection = Connection::open_with_flags(&sqlite_path, flags)
             .map_err(|_| JournalError::StorageUnavailable)?;
         drop(guard);
         for (setting, enabled) in [
