@@ -31,7 +31,8 @@ function Start-GrantReconnectProbe {
     param([string]$InstallRoot, [string]$DataRoot)
 
     $start = [Diagnostics.ProcessStartInfo]::new()
-    $start.FileName = (Get-Command node -CommandType Application).Source
+    $start.FileName = Get-Command node -CommandType Application |
+        Select-Object -First 1 -ExpandProperty Source
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
     $start.RedirectStandardInput = $true
