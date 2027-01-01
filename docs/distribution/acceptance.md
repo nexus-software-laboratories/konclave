@@ -87,13 +87,14 @@ and v0.1.34 to v0.1.35, using externally supplied profile wrapping keys. The fir
 two pairs cross a profile schema boundary. The fixture checks retained identities,
 an active grant's stored claims and issuance identity, a suspended-profile
 authorization boundary, conversation history, a pending local delivery notification,
-and an exact send retry without duplicate history. The grant check does not prove a
-disconnected client can reuse the grant after restart. These are healthy-path
-observations, not a supported-version matrix: they do not prove interrupted recovery,
-safe rollback, native key-custody conversion, or power-loss durability. All three
+and an exact send retry without duplicate history. An installed client remains alive
+across the service switch, reconnects, and obtains the same device identity while
+its original active grant remains unchanged. These are healthy-path observations,
+not a supported-version matrix: they do not prove interrupted recovery, safe
+rollback, native key-custody conversion, or power-loss durability. All three
 scenarios passed in
-[this hosted run](https://github.com/nexus-software-laboratories/konclave/actions/runs/53199221277)
-at revision `21b714c21d272def1eaa03203e121be00b84beaa`.
+[this hosted run](https://github.com/nexus-software-laboratories/konclave/actions/runs/53200615577)
+at revision `79bcf0d23b0ca25734b583bf14cd151a29b813ec`.
 
 ## Proprietary Copilot boundary
 

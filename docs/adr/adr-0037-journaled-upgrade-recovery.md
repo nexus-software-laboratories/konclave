@@ -126,6 +126,21 @@ the candidate starts. The candidate may already have advanced a ratchet or
 performed relay operations. An unconditional restore can reuse or lose state and
 is therefore unsafe.
 
+### Guard startup with an incompatible installation record
+
+The released
+[v0.1.28](https://github.com/nexus-software-laboratories/konclave/blob/e93905851a382a33e5bcb69e68c9f1cf5c5945b4/crates/Konclave.LocalServiceTransport/src/installation.rs),
+[v0.1.29](https://github.com/nexus-software-laboratories/konclave/blob/adf99f4865ffa3cf9b12772ab94f1a3cfbce5a22/crates/Konclave.LocalServiceTransport/src/installation.rs),
+[v0.1.34](https://github.com/nexus-software-laboratories/konclave/blob/be6b9f9e46d2d6afa795c02051d36a90915cafe5/crates/Konclave.LocalServiceTransport/src/installation.rs)
+and v0.1.35 parsers require installation schema 2, and their shared service
+reads that record before opening the authorization store. A later runtime could
+recognize a new record format that those versions reject, reducing reliance on
+supervisor removal after activation. This is not yet a qualified recovery
+boundary: it must also address torn or lost record writes, every supported older
+runtime, authorization's existing installation fingerprint, interrupted
+restoration, and independently started processes. Rejecting a record in source
+code is not proof that a complete upgrade remains safe across a crash.
+
 ### Never support recovery across schema changes
 
 Failing closed avoids unsafe restoration and is appropriate for unqualified
@@ -168,6 +183,10 @@ Preview must be verified not to modify durable state.
   owns locked profile opening and application schema transitions.
 - [Authorization store](../../crates/Konclave.LocalAuthorizationStore/src/store.rs)
   owns authorization schema validation and migration.
+- [Released installation parser](https://github.com/nexus-software-laboratories/konclave/blob/476934e25dcdc59dc7ff59b05bc6e20e142d0131/crates/Konclave.LocalServiceTransport/src/installation.rs)
+  rejects installation schema versions it does not recognize.
+- [Released shared-service startup](https://github.com/nexus-software-laboratories/konclave/blob/476934e25dcdc59dc7ff59b05bc6e20e142d0131/apps/Konclave.LocalDaemon/src/shared_runtime.rs)
+  reads the installation record before opening durable authorization state.
 - [Bundled SQLite 3.46.0](https://github.com/rusqlite/rusqlite/blob/v0.32.1/libsqlite3-sys/sqlite3/sqlite3.c)
   implements `winDelete` without honoring `syncDir`; the locked
   `libsqlite3-sys` 0.30.1 supplies this bundled source.
