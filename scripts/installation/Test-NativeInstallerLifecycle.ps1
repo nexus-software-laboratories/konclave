@@ -6,7 +6,8 @@ param(
     [string]$BaselineTag = 'v0.1.0',
     [string]$CandidateTag = 'v0.1.27',
     [switch]$UseCandidateInstaller,
-    [switch]$RelayCutoverOnly
+    [switch]$RelayCutoverOnly,
+    [switch]$PopulatedUpgradeOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -14,12 +15,15 @@ $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) {
     throw 'Native installer lifecycle acceptance requires Windows.'
 }
-if ($RelayCutoverOnly -and (
+if (($RelayCutoverOnly -or $PopulatedUpgradeOnly) -and (
     $UseCandidateInstaller -or $env:GITHUB_ACTIONS -cne 'true' -or
     $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
     @(Get-ScheduledTask | Where-Object TaskName -CEQ 'KonclaveLocalService').Count -ne 0
 )) {
-    throw 'Cutover acceptance requires a clean GitHub-hosted Windows runner and the source installer.'
+    throw 'Populated acceptance requires a clean GitHub-hosted Windows runner and the source installer.'
+}
+if ($RelayCutoverOnly -and $PopulatedUpgradeOnly) {
+    throw 'Select only one populated acceptance scenario.'
 }
 $baselineMatch = [regex]::Match($BaselineTag, '^v([0-9]+\.[0-9]+\.[0-9]+)$')
 $candidateMatch = [regex]::Match($CandidateTag, '^v([0-9]+\.[0-9]+\.[0-9]+)$')
@@ -376,6 +380,21 @@ try {
         RelayEndpoint = $endpoint
         AuthorizationPolicy = 'account-trusted'
     }
+    if ($PopulatedUpgradeOnly) {
+        . (Join-Path $currentInstallerRoot 'InstallationRuntime.Functions.ps1')
+        . (Join-Path $PSScriptRoot 'InstalledRelayCutover.Functions.ps1')
+        $keyDirectory = Join-Path $root 'profile-keys'
+        [void](Set-OwnerOnlyDirectory -Path $keyDirectory)
+        for ($i = 0; $i -lt 17; $i++) {
+            $key = [byte[]]::new(32)
+            [Security.Cryptography.RandomNumberGenerator]::Fill($key)
+            $keyPath = Join-Path $keyDirectory ('session-{0:x24}.key' -f $i)
+            [IO.File]::WriteAllBytes($keyPath, $key)
+            Set-OwnerOnlyFile -Path $keyPath
+            [Array]::Clear($key, 0, $key.Length)
+        }
+        $installArguments.ProfileKeyDirectory = $keyDirectory
+    }
     $installed = Invoke-Installer -Installer $installer -Arguments $installArguments
     if ($RelayCutoverOnly) {
         Assert-InstallerAction $installed Install $candidateVersion
@@ -399,6 +418,33 @@ try {
     Assert-InstallerAction -Result $installed -Action Install -Version $baselineVersion
     Write-Output 'lifecycle: baseline installed'
     $managerInstallRoot = [string]$installed.installRoot
+
+    if ($PopulatedUpgradeOnly) {
+        $probe = @{
+            InstallRoot = $managerInstallRoot
+            DataRoot = $dataRoot
+            SourceState = $relayState
+            DestinationState = $relayState
+            Count = 17
+        }
+        $before = Invoke-InstalledRelayProbe -Phase 'prepare-upgrade' @probe
+        $updated = Invoke-Installer -Installer $installer -Arguments @{
+            Action = 'Update'
+            ReleaseDirectory = $candidateRelease
+            DataRoot = $dataRoot
+        }
+        Assert-InstallerAction -Result $updated -Action Update -Version $candidateVersion
+        $managerInstallRoot = [string]$updated.installRoot
+        $probe.InstallRoot = $managerInstallRoot
+        if ((Invoke-InstalledRelayProbe -Phase 'finish-upgrade' @probe) -cne $before) {
+            throw 'Upgrade changed the profile identities, conversation, or relay principals.'
+        }
+        $uninstalled = Invoke-Installer $installer @{ Action = 'Uninstall'; DataRoot = $dataRoot }
+        Assert-InstallerAction $uninstalled Uninstalled $candidateVersion
+        $managerInstallRoot = $null
+        Write-Output 'Populated upgrade preserved identities, conversation, pending delivery, and exact retry.'
+        return
+    }
 
     $profileSentinel = Join-Path $dataRoot 'profiles' 'retained-profile.sqlite3'
     [IO.File]::WriteAllText($profileSentinel, 'retained-profile')

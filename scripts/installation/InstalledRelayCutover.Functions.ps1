@@ -1,5 +1,27 @@
 #Requires -Version 7.4
 
+function Invoke-InstalledRelayProbe {
+    param(
+        [string]$Phase,
+        [string]$InstallRoot,
+        [string]$DataRoot,
+        [string]$SourceState,
+        [string]$DestinationState,
+        [int]$Count
+    )
+
+    $result = & node --disable-warning=ExperimentalWarning `
+        (Join-Path $PSScriptRoot 'relay-cutover.mjs') `
+        $Phase $InstallRoot $DataRoot $SourceState $DestinationState $Count 2>&1
+    if ($LASTEXITCODE -ne 0 -or $result -isnot [string] -or $result -cnotmatch '^[0-9a-f]{64}$') {
+        if ("$result" -cmatch '^cutover-failed:(setup|profiles|conversation|send|history|principals|routes)$') {
+            throw "Installed relay probe failed during $Phase ($($Matches[1]))."
+        }
+        throw "Installed relay probe failed during $Phase."
+    }
+    return $result
+}
+
 function Test-InstalledRelayCutover {
     param(
         [string]$Installer,
@@ -32,17 +54,12 @@ function Test-InstalledRelayCutover {
         RelayEndpoint = $destination
     }
     $count = 17
-    function Invoke-Probe([string]$Phase) {
-        $result = & node --disable-warning=ExperimentalWarning `
-            (Join-Path $PSScriptRoot 'relay-cutover.mjs') `
-            $Phase $InstallRoot $DataRoot $SourceState $destinationState $count 2>&1
-        if ($LASTEXITCODE -ne 0 -or $result -isnot [string] -or $result -cnotmatch '^[0-9a-f]{64}$') {
-            if ("$result" -cmatch '^cutover-failed:(setup|profiles|conversation|send|history|principals|routes)$') {
-                throw "Installed relay probe failed during $Phase ($($Matches[1]))."
-            }
-            throw "Installed relay probe failed during $Phase."
-        }
-        return $result
+    $probe = @{
+        InstallRoot = $InstallRoot
+        DataRoot = $DataRoot
+        SourceState = $SourceState
+        DestinationState = $destinationState
+        Count = $count
     }
     function Assert-ActiveEndpoint([string]$Expected) {
         $config = Get-Content -LiteralPath (Join-Path $paths.profileRoot 'relay-installation.conf')
@@ -54,7 +71,7 @@ function Test-InstalledRelayCutover {
         Assert-InstallerAction $status Healthy $Version
     }
 
-    $before = Invoke-Probe 'prepare'
+    $before = Invoke-InstalledRelayProbe -Phase 'prepare' @probe
     $target = Start-FixtureRelay $destinationPort $destinationState
     try {
         [void](Invoke-ServiceManager @service -Action Stop)
@@ -71,7 +88,7 @@ function Test-InstalledRelayCutover {
         [void](Invoke-ServiceManager @service -Action Start)
         [void](Wait-InstalledRuntimeHealth -InstallRoot $InstallRoot -Paths $paths)
         Assert-ActiveEndpoint $SourceEndpoint
-        if ((Invoke-Probe 'restored') -cne $before) {
+        if ((Invoke-InstalledRelayProbe -Phase 'restored' @probe) -cne $before) {
             throw 'Restored identities or conversation changed.'
         }
         Write-Output 'Installed pre-finalization rollback preserved source profiles and history.'
@@ -80,7 +97,7 @@ function Test-InstalledRelayCutover {
         # history separately while the fixture has no writers.
         [void](Invoke-ServiceManager @service -Action Stop)
         Stop-FixtureRelay $target
-        [void](Invoke-Probe 'provision-routes')
+        [void](Invoke-InstalledRelayProbe -Phase 'provision-routes' @probe)
         $target = Start-FixtureRelay $destinationPort $destinationState
         [void](Invoke-ServiceManager @service -Action Start)
         [void](Wait-InstalledRuntimeHealth -InstallRoot $InstallRoot -Paths $paths)
@@ -97,7 +114,7 @@ function Test-InstalledRelayCutover {
             throw 'Repeated cutover changed a migrated profile.'
         }
         Assert-ActiveEndpoint $destination
-        if ((Invoke-Probe 'destination') -cne $before) {
+        if ((Invoke-InstalledRelayProbe -Phase 'destination' @probe) -cne $before) {
             throw 'Destination identities or conversation changed.'
         }
         Write-Output 'Destination restart preserved 17 identities, principals and the live conversation.'

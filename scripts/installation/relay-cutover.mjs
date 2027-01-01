@@ -77,7 +77,9 @@ async function exercise() {
     provisionRoutes();
     return 'provisioned';
   }
-  check(['prepare', 'restored', 'destination'].includes(phase));
+  check(['prepare', 'restored', 'destination', 'prepare-upgrade', 'finish-upgrade'].includes(phase));
+  const preparing = phase === 'prepare' || phase === 'prepare-upgrade';
+  const finishing = phase === 'destination' || phase === 'finish-upgrade';
   const moduleDir = join(installation, 'share', 'konclave', 'client');
   const { connectInstalledService } = await import(pathToFileURL(join(moduleDir, 'client.mjs')));
   const environment = {
@@ -89,7 +91,7 @@ async function exercise() {
     stage = 'profiles';
     for (let i = 0; i < profileCount; i++) {
       // Initial enrollment is not a migration and has its own 16-per-second limit.
-      if (phase === 'prepare' && i > 0 && i % 16 === 0) await delay(1000);
+      if (preparing && i > 0 && i % 16 === 0) await delay(1000);
       const profile = `session-${i.toString(16).padStart(24, '0')}`;
       const client = await connectInstalledService(environment, moduleDir, profile);
       clients.push(client);
@@ -100,14 +102,21 @@ async function exercise() {
     check(new Set(devices).size === profileCount);
     const [alice, bob] = clients;
     stage = 'conversation';
-    if (phase === 'prepare') await pair(alice, bob, devices[1]);
+    if (preparing) await pair(alice, bob, devices[1]);
     const { conversation_ids } = await alice.request('list_conversations', {});
     check(conversation_ids.length === 1);
     const [conversation_id] = conversation_ids;
     const messages = ['before relay cutover', 'after relay cutover'];
     if (phase !== 'restored') {
       stage = 'send';
-      const index = phase === 'prepare' ? 0 : 1;
+      if (phase === 'finish-upgrade') {
+        await alice.request('send_message', {
+          conversation_id,
+          message_id: '01'.repeat(16),
+          text: messages[0],
+        });
+      }
+      const index = preparing ? 0 : 1;
       await alice.request('send_message', {
         conversation_id,
         message_id: `0${index + 1}`.repeat(16),
@@ -116,9 +125,10 @@ async function exercise() {
     }
     stage = 'history';
     for (const client of [alice, bob]) {
-      await client.request('sync_messages', { conversation_id });
+      const pending = phase === 'prepare-upgrade' && client === bob;
+      if (!pending) await client.request('sync_messages', { conversation_id });
       const history = await client.request('read_messages', { conversation_id, limit: 10 });
-      check(history.messages.length === (phase === 'destination' ? 2 : 1));
+      check(history.messages.length === (pending ? 0 : finishing ? 2 : 1));
       for (const [index, text] of messages.slice(0, history.messages.length).entries()) {
         check(
           history.messages.filter(

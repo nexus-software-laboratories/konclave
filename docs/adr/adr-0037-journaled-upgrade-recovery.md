@@ -40,9 +40,11 @@ defense, portable key export, or transfer of relay history.
   does not explicitly flush file and directory updates to durable storage. Its
   current contract alone does not establish a crash-durable journal.
 - SQLite configuration and process-restart tests alone do not establish that
-  filesystem metadata survives power loss on every supported platform. In
-  particular, Windows directory persistence requires separate qualification
-  before a journal can authorize activation.
+  filesystem metadata survives power loss on every supported platform. The
+  bundled SQLite 3.46.0 Windows VFS ignores the directory-sync request when
+  deleting a journal. This does not establish that a specific filesystem loses
+  data, but Windows directory persistence requires separate qualification before
+  a journal can authorize activation.
 - The profile store opens under an exclusive profile lock and can migrate on open.
   The application and MLS databases are separate. The authorization database has
   its own schema and transactional migration.
@@ -160,3 +162,6 @@ Preview must be verified not to modify durable state.
   owns locked profile opening and application schema transitions.
 - [Authorization store](../../crates/Konclave.LocalAuthorizationStore/src/store.rs)
   owns authorization schema validation and migration.
+- [Bundled SQLite 3.46.0](https://github.com/rusqlite/rusqlite/blob/v0.32.1/libsqlite3-sys/sqlite3/sqlite3.c)
+  implements `winDelete` without honoring `syncDir`; the locked
+  `libsqlite3-sys` 0.30.1 supplies this bundled source.
