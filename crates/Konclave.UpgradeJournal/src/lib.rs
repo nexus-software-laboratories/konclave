@@ -172,7 +172,16 @@ pub struct Release<'a> {
 /// that the operating system and filesystem honor the required sync semantics.
 pub struct Journal {
     connection: Connection,
-    _lock: File,
+    _lock: JournalLock,
+}
+
+struct JournalLock(File);
+
+impl Drop for JournalLock {
+    fn drop(&mut self) {
+        // Duplicated descriptors can otherwise outlive the journal's file handle.
+        let _ = FileExt::unlock(&self.0);
+    }
 }
 
 impl Journal {
@@ -231,6 +240,7 @@ impl Journal {
             Err(TryLockError::WouldBlock) => return Err(JournalError::Locked),
             Err(TryLockError::Error(_)) => return Err(JournalError::StorageUnavailable),
         }
+        let lock = JournalLock(lock);
         let path = directory.join("upgrade.sqlite3");
         let guard = if create {
             match std::fs::symlink_metadata(&path) {

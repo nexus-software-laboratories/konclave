@@ -129,7 +129,7 @@ fn dropped_journal_releases_lock_even_with_a_duplicated_descriptor() {
     let directory = root.path().join("journal");
     ensure_owner_protected_directory(&directory).unwrap();
     let journal = Journal::create(&directory, release("0.1.28"), release("0.1.29")).unwrap();
-    let duplicate = journal._lock.try_clone().unwrap();
+    let duplicate = journal._lock.0.try_clone().unwrap();
     drop(journal);
 
     let reopened = Journal::open(&directory, release("0.1.28"), release("0.1.29")).unwrap();
