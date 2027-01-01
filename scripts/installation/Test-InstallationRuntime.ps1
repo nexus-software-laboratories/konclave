@@ -333,10 +333,21 @@ try {
             name = 'previous runtime stop'
             failedManagerEvent = "Uninstall|$($zipInstall.root)"
             candidateHealthFails = $false
-            errors = @('synthetic manager failure')
+            errors = @('synthetic manager failure', 'source supervision may still be running')
             events = @(
-                "Uninstall|$($zipInstall.root)", "Install|$($zipInstall.root)",
-                "Health|$($zipInstall.root)", 'Remove|0.2.0'
+                "Uninstall|$($zipInstall.root)", 'Remove|0.2.0'
+            )
+        },
+        @{
+            name = 'previous stop and candidate cleanup'
+            failedManagerEvent = "Uninstall|$($zipInstall.root)"
+            candidateHealthFails = $false
+            errors = @(
+                'synthetic manager failure', 'synthetic candidate cleanup failure',
+                'source supervision may still be running'
+            )
+            events = @(
+                "Uninstall|$($zipInstall.root)", 'Remove|0.2.0'
             )
         },
         @{
@@ -377,6 +388,9 @@ try {
         $candidateRemover = {
             param($InstallationPaths, $Version)
             $events.Add("Remove|$Version")
+            if ($case.name -ceq 'previous stop and candidate cleanup') {
+                throw 'synthetic candidate cleanup failure'
+            }
         }.GetNewClosure()
         $reportedFailure = ''
         try {

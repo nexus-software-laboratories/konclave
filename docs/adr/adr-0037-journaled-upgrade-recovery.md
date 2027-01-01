@@ -32,9 +32,10 @@ defense, portable key export, or transfer of relay history.
 ## Verified facts and assumptions
 
 - The installer uninstalls supervision for the active version, installs the
-  candidate, waits for health, and then writes installation state. After candidate
-  activation is attempted, its catch handler does not restart the previous runtime.
-  It does not journal process interruption or restore migrated state.
+  candidate, waits for health, and then writes installation state. Its catch handler
+  does not restart the previous runtime; a failed attempt to stop supervision can
+  leave that runtime running. It does not journal process interruption or restore
+  migrated state.
 - The existing owner-only installer text writer replaces files by rename, but
   does not explicitly flush file and directory updates to durable storage. Its
   current contract alone does not establish a crash-durable journal.

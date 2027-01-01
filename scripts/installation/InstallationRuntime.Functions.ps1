@@ -1598,10 +1598,6 @@ function Enable-InstallerAgentPlugin {
                 if ($candidateActivationAttempted) {
                     & $ManagerInvoker 'Uninstall' $CandidateRoot $Paths.serviceConfigPath
                 }
-                elseif ($null -ne $previousRoot) {
-                    & $ManagerInvoker 'Install' $previousRoot $Paths.serviceConfigPath
-                    & $HealthInvoker $previousRoot $Paths
-                }
                 if (-not $candidateActivationAttempted -and $CandidateCreated) {
                     & $CandidateRemover $Paths ([string]$CandidateRecord.version)
                 }
@@ -1612,16 +1608,18 @@ function Enable-InstallerAgentPlugin {
                         $operationError.Exception.Message
                     )`nCleanup: $($_.Exception.Message)"
                 }
-                throw "Runtime switch failed and recovery failed: $(
+                throw "Runtime switch failed before candidate activation and cleanup failed; source supervision may still be running. $(
                     $operationError.Exception.Message
-                )`nRecovery: $($_.Exception.Message)"
+                )`nCleanup: $($_.Exception.Message)"
             }
             if ($candidateActivationAttempted) {
                 throw "Runtime switch failed after candidate activation was attempted; the previous runtime was not restarted and the candidate was retained. Do not restart the previous runtime without verifying state compatibility. $(
                     $operationError.Exception.Message
                 )"
             }
-            throw $operationError
+            throw "Runtime switch failed before candidate activation; source supervision may still be running. The previous runtime was not restarted. $(
+                $operationError.Exception.Message
+            )"
         }
     }
 

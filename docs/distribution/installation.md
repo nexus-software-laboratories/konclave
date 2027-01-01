@@ -253,7 +253,9 @@ Installing the active version again verifies and repairs supervision idempotentl
 `Update`. A recorded version whose SHA-256 differs from the candidate is rejected.
 If candidate activation is attempted and the update fails, the installer tries to
 remove candidate supervision, retains the candidate files, and does not restart
-the previous version. The recorded active version may therefore not be running.
+the previous version. If stopping the previous supervision fails before activation,
+the installer does not restart it; the previous runtime may still be running. The
+recorded active version may therefore not reflect the running runtime.
 Preserve the installation and profile state; do not restart an older runtime
 without establishing compatibility with the current state. This exception handling
 does not provide journaled recovery or protect against an interrupted process or

@@ -8,11 +8,11 @@
     installation. Keep checksums, provenance and assets from the same release.
     Native runtime health and plugin activation are separate lifecycle decisions.
 
-    After candidate activation is attempted, update failures do not restart the
-    previous runtime. Ordinary uninstall retains identity, profiles and durable
-    authority; permanent state deletion requires both destructive switches.
-    Errors stop the operation rather than creating replacement custody or
-    silently changing authorization policy.
+    Update failures do not automatically restart the previous runtime. If
+    stopping its supervision fails, it may still be running. Ordinary uninstall
+    retains identity, profiles and durable authority; permanent state deletion
+    requires both destructive switches. Errors stop the operation rather than
+    creating replacement custody or silently changing authorization policy.
 .PARAMETER Action
     Defaults to Install. Update changes the native version; Rollback selects a
     retained version; Status inspects installation state. PrepareMarketplace is
