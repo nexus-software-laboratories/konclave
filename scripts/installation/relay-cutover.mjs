@@ -100,6 +100,21 @@ async function exercise() {
       devices.push(device_id);
     }
     check(new Set(devices).size === profileCount);
+    if (phase === 'prepare-upgrade' || phase === 'finish-upgrade') {
+      stage = 'authorization';
+      let denied = false;
+      try {
+        const suspended = await connectInstalledService(
+          environment,
+          moduleDir,
+          'session-ffffffffffffffffffffffff',
+        );
+        await suspended.retire();
+      } catch (error) {
+        denied = error?.code === 'profile_suspended';
+      }
+      check(denied);
+    }
     const [alice, bob] = clients;
     stage = 'conversation';
     if (preparing) await pair(alice, bob, devices[1]);

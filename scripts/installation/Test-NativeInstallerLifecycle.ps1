@@ -385,10 +385,12 @@ try {
         . (Join-Path $PSScriptRoot 'InstalledRelayCutover.Functions.ps1')
         $keyDirectory = Join-Path $root 'profile-keys'
         [void](Set-OwnerOnlyDirectory -Path $keyDirectory)
-        for ($i = 0; $i -lt 17; $i++) {
+        $profiles = @(0..16 | ForEach-Object { 'session-{0:x24}' -f $_ }) +
+            @('session-ffffffffffffffffffffffff')
+        foreach ($profile in $profiles) {
             $key = [byte[]]::new(32)
             [Security.Cryptography.RandomNumberGenerator]::Fill($key)
-            $keyPath = Join-Path $keyDirectory ('session-{0:x24}.key' -f $i)
+            $keyPath = Join-Path $keyDirectory "$profile.key"
             [IO.File]::WriteAllBytes($keyPath, $key)
             Set-OwnerOnlyFile -Path $keyPath
             [Array]::Clear($key, 0, $key.Length)
@@ -420,6 +422,14 @@ try {
     $managerInstallRoot = [string]$installed.installRoot
 
     if ($PopulatedUpgradeOnly) {
+        [void](Invoke-NativeCommand (Join-Path $managerInstallRoot 'bin' 'konclave.exe') @(
+            'authorization',
+            'suspend-profile',
+            '--profile-root',
+            $profileRoot,
+            '--profile',
+            'session-ffffffffffffffffffffffff'
+        ))
         $probe = @{
             InstallRoot = $managerInstallRoot
             DataRoot = $dataRoot
@@ -442,7 +452,7 @@ try {
         $uninstalled = Invoke-Installer $installer @{ Action = 'Uninstall'; DataRoot = $dataRoot }
         Assert-InstallerAction $uninstalled Uninstalled $candidateVersion
         $managerInstallRoot = $null
-        Write-Output 'Populated upgrade preserved identities, conversation, pending delivery, and exact retry.'
+        Write-Output 'Populated upgrade preserved identities, authorization, conversation, pending delivery, and exact retry.'
         return
     }
 

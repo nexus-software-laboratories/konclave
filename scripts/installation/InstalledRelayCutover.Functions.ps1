@@ -14,7 +14,7 @@ function Invoke-InstalledRelayProbe {
         (Join-Path $PSScriptRoot 'relay-cutover.mjs') `
         $Phase $InstallRoot $DataRoot $SourceState $DestinationState $Count 2>&1
     if ($LASTEXITCODE -ne 0 -or $result -isnot [string] -or $result -cnotmatch '^[0-9a-f]{64}$') {
-        if ("$result" -cmatch '^cutover-failed:(setup|profiles|conversation|send|history|pending-delivery|principals|routes)$') {
+        if ("$result" -cmatch '^cutover-failed:(setup|profiles|authorization|conversation|send|history|pending-delivery|principals|routes)$') {
             throw "Installed relay probe failed during $Phase ($($Matches[1]))."
         }
         throw "Installed relay probe failed during $Phase."
