@@ -323,11 +323,11 @@ impl LocalAuthorizationStore {
     /// initializing it.
     ///
     /// The installation record and database must already be owner-protected.
-    /// SQLite rollback journals and WAL databases are refused rather than
-    /// recovered. The caller must exclude concurrent writers and journal-mode
-    /// changes throughout inspection. Success validates one authorization
-    /// snapshot; it does not lock out later changes or establish upgrade
-    /// compatibility.
+    /// The caller must derive the fingerprint from the validated installation
+    /// record and exclude concurrent writers and journal-mode changes throughout
+    /// inspection. SQLite rollback journals and WAL databases are refused rather
+    /// than recovered. Success validates one authorization snapshot; it does not
+    /// lock out later changes or establish upgrade compatibility.
     ///
     /// # Errors
     ///
