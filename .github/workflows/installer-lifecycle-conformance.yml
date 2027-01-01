@@ -15,6 +15,12 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  upgrade-migration:
+    name: Upgrade migration
+    uses: ./.github/workflows/upgrade-migration-conformance.yml
+    permissions:
+      contents: read
+
   resolve-installer-scope:
     name: Resolve installer lifecycle scope
     if: github.event_name != 'pull_request' || github.actor != 'dependabot[bot]'

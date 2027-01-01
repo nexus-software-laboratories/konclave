@@ -29,7 +29,7 @@
     "Response continuation conformance",
     "Request-service conformance",
     "Installer lifecycle conformance",
-    "Upgrade migration conformance",
+    "Upgrade migration / Upgrade migration conformance",
     "Marketplace conformance",
     "Pairing rendezvous conformance",
     "Relay migration conformance",
@@ -138,7 +138,7 @@
       "path": ".github/workflows/upgrade-migration-conformance.yml",
       "roles": ["merge-gate"],
       "draftBehavior": "full",
-      "requiredChecks": ["Upgrade migration conformance"]
+      "requiredChecks": ["Upgrade migration / Upgrade migration conformance"]
     },
     {
       "source": "project",
