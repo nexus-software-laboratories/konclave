@@ -175,29 +175,57 @@ fn interrupted_restore_remains_retryable_after_reopen() {
 #[test]
 fn committed_intent_survives_abrupt_exit() {
     const DIRECTORY: &str = "KONCLAVE_UPGRADE_JOURNAL_TEST_DIRECTORY";
-    const ACTIVATE: &str = "KONCLAVE_UPGRADE_JOURNAL_TEST_ACTIVATE";
+    const SCENARIO: &str = "KONCLAVE_UPGRADE_JOURNAL_TEST_SCENARIO";
+    const FORWARD: &[Event] = &[
+        Event::ServiceStopped,
+        Event::SnapshotVerified,
+        Event::StartMigration,
+        Event::MigrationVerified,
+        Event::StartActivation,
+        Event::ActivationVerified,
+    ];
+    const RESTORE: &[Event] = &[
+        Event::ServiceStopped,
+        Event::SnapshotVerified,
+        Event::StartMigration,
+        Event::StartRestore,
+        Event::RestoreVerified,
+    ];
+    const SCENARIOS: &[(Phase, &[Event], usize, Recovery)] = &[
+        (Phase::Planned, FORWARD, 0, Recovery::ResumeSource),
+        (Phase::Quiesced, FORWARD, 1, Recovery::ResumeSource),
+        (Phase::BackedUp, FORWARD, 2, Recovery::ResumeSource),
+        (Phase::Migrating, FORWARD, 3, Recovery::RestoreSnapshot),
+        (Phase::Migrated, FORWARD, 4, Recovery::RestoreSnapshot),
+        (Phase::Activating, FORWARD, 5, Recovery::ResumeTarget),
+        (Phase::Committed, FORWARD, 6, Recovery::ResumeTarget),
+        (Phase::Restoring, RESTORE, 4, Recovery::RestoreSnapshot),
+        (Phase::Restored, RESTORE, 5, Recovery::ResumeSource),
+        (
+            Phase::Cancelled,
+            &[Event::Cancel],
+            1,
+            Recovery::ResumeSource,
+        ),
+    ];
     if let Some(directory) = std::env::var_os(DIRECTORY) {
+        let scenario: usize = std::env::var(SCENARIO).unwrap().parse().unwrap();
+        let (expected, events, steps, _) = SCENARIOS[scenario];
         let mut journal = Journal::create(
             std::path::Path::new(&directory),
             release("0.1.28"),
             release("0.1.29"),
         )
         .unwrap();
-        for event in [
-            Event::ServiceStopped,
-            Event::SnapshotVerified,
-            Event::StartMigration,
-        ] {
+        assert!(steps <= events.len());
+        for &event in events.iter().take(steps) {
             journal.advance(event).unwrap();
         }
-        if std::env::var_os(ACTIVATE).is_some() {
-            journal.advance(Event::MigrationVerified).unwrap();
-            journal.advance(Event::StartActivation).unwrap();
-        }
+        assert_eq!(journal.phase().unwrap(), expected);
         std::process::exit(0);
     }
 
-    for (activate, expected) in [(false, Phase::Migrating), (true, Phase::Activating)] {
+    for (scenario, &(expected, _, _, expected_recovery)) in SCENARIOS.iter().enumerate() {
         let root = tempfile::tempdir().unwrap();
         let directory = root.path().join("journal");
         ensure_owner_protected_directory(&directory).unwrap();
@@ -205,23 +233,12 @@ fn committed_intent_survives_abrupt_exit() {
         child
             .arg("--exact")
             .arg("tests::committed_intent_survives_abrupt_exit")
-            .env(DIRECTORY, &directory);
-        if activate {
-            child.env(ACTIVATE, "1");
-        } else {
-            child.env_remove(ACTIVATE);
-        }
+            .env(DIRECTORY, &directory)
+            .env(SCENARIO, scenario.to_string());
         assert!(child.status().unwrap().success());
         let journal = Journal::open(&directory, release("0.1.28"), release("0.1.29")).unwrap();
         assert_eq!(journal.phase().unwrap(), expected);
-        assert_eq!(
-            recovery(expected),
-            if activate {
-                Recovery::ResumeTarget
-            } else {
-                Recovery::RestoreSnapshot
-            }
-        );
+        assert_eq!(recovery(journal.phase().unwrap()), expected_recovery);
     }
 }
 
