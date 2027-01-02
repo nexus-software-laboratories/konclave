@@ -36,7 +36,12 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
-        let service_root = root.path().join("service");
+        // SQLite refuses symlinks in any database path component.
+        #[cfg(unix)]
+        let root_path = root.path().canonicalize().unwrap();
+        #[cfg(not(unix))]
+        let root_path = root.path().to_path_buf();
+        let service_root = root_path.join("service");
         ensure_owner_protected_directory(&service_root).unwrap();
         let installation_path = service_root.join(LOCAL_SERVICE_INSTALLATION_FILE);
         Self {

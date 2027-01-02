@@ -61,7 +61,4 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --locked --package KonclaveUpgradeJournal
-          if [[ "$RUNNER_OS" == "macOS" ]]; then
-            export TMPDIR="$(cd "$TMPDIR" && pwd -P)"
-          fi
-          cargo test --locked --package KonclaveLocalAuthorizationStore --test store inspection_
+          cargo test --locked --package KonclaveLocalAuthorizationStore --test store
