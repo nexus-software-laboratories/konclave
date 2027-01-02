@@ -124,6 +124,35 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_read_guard_excludes_real_profile_owners() {
+        use KonclaveSecretStorage::{
+            ensure_owner_protected_directory, open_owner_protected_file_excluding_writers,
+        };
+
+        use crate::persistence::LockedProfile;
+
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("profiles");
+        ensure_owner_protected_directory(&root).unwrap();
+        let profile = ProfileId::parse("profile").unwrap();
+        let locked = LockedProfile::acquire(&root, profile.clone()).unwrap();
+        let directory = root.join(profile.as_str());
+        let lock_path = directory.join("profile.lock");
+        let database = directory.join("profile.sqlite");
+        std::fs::write(&database, b"unchanged").unwrap();
+
+        assert!(open_owner_protected_file_excluding_writers(&lock_path).is_err());
+        drop(locked);
+        let guard = open_owner_protected_file_excluding_writers(&lock_path).unwrap();
+        assert!(LockedProfile::acquire(&root, profile.clone()).is_err());
+        assert_eq!(std::fs::read(&database).unwrap(), b"unchanged");
+        assert_eq!(std::fs::read(&lock_path).unwrap(), b"");
+        drop(guard);
+        assert!(LockedProfile::acquire(&root, profile).is_ok());
+    }
+
     #[cfg(unix)]
     #[test]
     fn inventory_rejects_linked_database() {
