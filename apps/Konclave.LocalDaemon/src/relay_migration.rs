@@ -1229,6 +1229,39 @@ mod tests {
         (profile, store)
     }
 
+    #[cfg(all(windows, feature = "rust-service-mcp", feature = "rust-service-sqlite"))]
+    #[test]
+    fn profile_read_guard_blocks_relay_migration_profile_open() {
+        use KonclaveSecretStorage::open_owner_protected_file_excluding_writers;
+
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("profiles");
+        let profile_directory = root.join("profile-a");
+        let keys = temporary.path().join("keys");
+        ensure_owner_protected_directory(&root).unwrap();
+        ensure_owner_protected_directory(&profile_directory).unwrap();
+        ensure_owner_protected_directory(&keys).unwrap();
+        create_or_verify_owner_protected_file(&keys.join("profile-a.key"), &[3; 32]).unwrap();
+        let lock_path = profile_directory.join("profile.lock");
+        drop(open_or_create_owner_protected_file(&lock_path).unwrap());
+        drop(open_store(&root, "profile-a", 7));
+        let database = profile_directory.join("profile.sqlite");
+        let before = std::fs::read(&database).unwrap();
+
+        let guard = open_owner_protected_file_excluding_writers(&lock_path).unwrap();
+        let custody = MigrationCustody::ExternalDirectory(keys);
+        let error = match open_profiles(&root, &custody) {
+            Ok(_) => panic!("relay migration opened a guarded profile"),
+            Err(error) => error,
+        };
+        assert!(format!("{error:#}").contains("acquiring relay migration profile lock"));
+        assert_eq!(std::fs::read(&database).unwrap(), before);
+        drop(guard);
+        let profiles = open_profiles(&root, &custody).unwrap();
+        assert_eq!(profiles.len(), 1);
+        assert!(profiles[0].1.relay_migration_identity().is_ok());
+    }
+
     #[cfg(all(feature = "rust-service-mcp", feature = "rust-service-sqlite"))]
     #[test]
     fn relay_migration_arguments_are_exact() {
