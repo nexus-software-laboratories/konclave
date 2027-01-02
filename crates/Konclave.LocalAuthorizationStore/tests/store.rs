@@ -579,6 +579,114 @@ fn inspection_refuses_an_open_sqlite_writer() {
     assert_eq!(std::fs::read(database).unwrap(), before);
 }
 
+#[cfg(windows)]
+fn guarded_inspection_fixture(
+    mismatched: bool,
+) -> (
+    Fixture,
+    KonclaveLocalServiceTransport::LocalServiceInstallation,
+    LocalAuthorizationStore,
+) {
+    use KonclaveLocalAuthorizationStore::installation_fingerprint;
+    use KonclaveLocalServiceTransport::{
+        LocalServiceEndpoint, LocalServiceIdentitySource, LocalServiceInstallation,
+        LocalServiceProfileCustody,
+    };
+
+    let mut fixture = Fixture::new();
+    let installation = LocalServiceInstallation::new(
+        LocalServiceEndpoint::parse(r"\\.\pipe\konclave-preview-fixture").unwrap(),
+        fixture.installation_path.parent().unwrap().join("profiles"),
+        Ed25519PublicKey::from_bytes([44; 32]),
+        LocalServiceIdentitySource::Native,
+        LocalServiceProfileCustody::Native,
+        account_policy(1),
+        vec![issuer(1, 1)],
+    )
+    .unwrap();
+    if !mismatched {
+        fixture.fingerprint = installation_fingerprint(&installation).unwrap();
+    }
+    let store = LocalAuthorizationStore::bootstrap(
+        &fixture.installation_path,
+        fixture.fingerprint,
+        &account_policy(1),
+        &[issuer(1, 1)],
+        NOW,
+    )
+    .unwrap();
+    let mut record = Vec::new();
+    installation.write_to(&mut record).unwrap();
+    create_or_verify_owner_protected_file(&fixture.installation_path, &record).unwrap();
+    (fixture, installation, store)
+}
+
+#[cfg(windows)]
+#[test]
+fn inspection_guard_retains_binding_and_excludes_writers_until_drop() {
+    let (fixture, installation, store) = guarded_inspection_fixture(false);
+    assert!(LocalAuthorizationStore::inspect_existing_guarded(&fixture.installation_path).is_err());
+    drop(store);
+    let database = fixture.database_path();
+    let before_database = std::fs::read(&database).unwrap();
+    let before_installation = std::fs::read(&fixture.installation_path).unwrap();
+    let before_entries = std::fs::read_dir(database.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect::<std::collections::BTreeSet<_>>();
+    let guard =
+        LocalAuthorizationStore::inspect_existing_guarded(&fixture.installation_path).unwrap();
+    assert_eq!(guard.installation(), &installation);
+    assert_eq!(guard.fingerprint(), fixture.fingerprint);
+    assert!(
+        LocalAuthorizationStore::open(&fixture.installation_path, fixture.fingerprint, None)
+            .is_err()
+    );
+    assert!(
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&fixture.installation_path)
+            .is_err()
+    );
+    assert_eq!(std::fs::read(&database).unwrap(), before_database);
+    assert_eq!(
+        std::fs::read(&fixture.installation_path).unwrap(),
+        before_installation
+    );
+    let after_entries = std::fs::read_dir(database.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(after_entries, before_entries);
+    drop(guard);
+    assert!(
+        LocalAuthorizationStore::open(&fixture.installation_path, fixture.fingerprint, None)
+            .is_ok()
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn inspection_guard_rejects_an_installation_binding_mismatch() {
+    let (fixture, _, store) = guarded_inspection_fixture(true);
+    drop(store);
+    assert!(matches!(
+        LocalAuthorizationStore::inspect_existing_guarded(&fixture.installation_path),
+        Err(LocalAuthorizationStoreError::InstallationMismatch)
+    ));
+}
+
+#[cfg(windows)]
+#[test]
+fn inspection_guard_rejects_an_invalid_installation() {
+    let fixture = Fixture::new();
+    drop(fixture.open());
+    assert!(matches!(
+        LocalAuthorizationStore::inspect_existing_guarded(&fixture.installation_path),
+        Err(LocalAuthorizationStoreError::InvalidStorage)
+    ));
+}
+
 #[test]
 fn inspection_refuses_missing_state_and_sqlite_sidecars() {
     let fixture = Fixture::new();

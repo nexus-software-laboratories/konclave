@@ -1,4 +1,6 @@
 use std::ffi::OsStr;
+#[cfg(windows)]
+use std::fs::File;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -52,6 +54,35 @@ const _: () = assert!(MAX_PROFILE_ID_LENGTH == 32);
 const _: () = assert!(MAX_POLICY_CLAUSES == 8);
 const _: () = assert!(HarnessKind::A2AGateway.wire_value() == 5);
 const _: () = assert!(SessionCapabilities::ALL.bits() == 15);
+
+/// A validated installation and authorization store held against Windows writers.
+///
+/// The handles exclude write and delete opens on the exact files until this value is
+/// dropped. They do not protect parent-directory replacement, writable mappings that
+/// already exist, other files, or later changes after the guard is dropped.
+#[cfg(windows)]
+pub struct GuardedAuthorizationInspection {
+    installation: KonclaveLocalServiceTransport::LocalServiceInstallation,
+    fingerprint: InstallationFingerprint,
+    _installation_guard: File,
+    _database_guard: File,
+}
+
+#[cfg(windows)]
+impl GuardedAuthorizationInspection {
+    /// Returns the installation read from the guarded file.
+    #[must_use]
+    pub const fn installation(&self) -> &KonclaveLocalServiceTransport::LocalServiceInstallation {
+        &self.installation
+    }
+
+    /// Returns the fingerprint verified against the guarded authorization store.
+    #[must_use]
+    pub const fn fingerprint(&self) -> InstallationFingerprint {
+        self.fingerprint
+    }
+}
+
 const CREATE_CORE_SCHEMA_SQL: &str = "
     CREATE TABLE authorization_store_meta (
         singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
@@ -321,6 +352,42 @@ pub struct LocalAuthorizationStore {
 }
 
 impl LocalAuthorizationStore {
+    /// Inspects an existing installation and authorization store while retaining
+    /// Windows writer-exclusion handles on both files.
+    ///
+    /// The caller must protect the containing directories and coordinate all other
+    /// affected state. The guard does not establish profile or target compatibility.
+    /// The inspection does not create files or modify their contents.
+    ///
+    /// # Errors
+    ///
+    /// Returns a finite storage, installation-validation, binding, schema, integrity,
+    /// or writer-conflict error.
+    #[cfg(windows)]
+    pub fn inspect_existing_guarded(
+        installation_record_path: impl AsRef<Path>,
+    ) -> Result<GuardedAuthorizationInspection, LocalAuthorizationStoreError> {
+        let installation_record_path = installation_record_path.as_ref();
+        let mut installation_guard =
+            open_owner_protected_file_excluding_writers(installation_record_path)
+                .map_err(map_owner_protection_error)?;
+        let installation = KonclaveLocalServiceTransport::LocalServiceInstallation::from_reader(
+            &mut installation_guard,
+        )
+        .map_err(|_| LocalAuthorizationStoreError::InvalidStorage)?;
+        let fingerprint = installation_fingerprint(&installation)?;
+        let database_path = authorization_store_path(installation_record_path)?;
+        let database_guard = open_owner_protected_file_excluding_writers(&database_path)
+            .map_err(map_owner_protection_error)?;
+        Self::inspect_existing(installation_record_path, fingerprint)?;
+        Ok(GuardedAuthorizationInspection {
+            installation,
+            fingerprint,
+            _installation_guard: installation_guard,
+            _database_guard: database_guard,
+        })
+    }
+
     /// Validates existing version-2 authorization state without migrating or
     /// initializing it.
     ///
