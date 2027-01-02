@@ -343,6 +343,28 @@ pub fn open_owner_restricted_file_excluding_writers(path: &Path) -> io::Result<F
     open_owner_restricted_file_with_sharing(path, FILE_SHARE_READ, true)
 }
 
+/// Opens an existing owner-only directory while excluding its rename or deletion.
+///
+/// The returned handle must remain open throughout the protected operation. This
+/// does not prevent changes to directory entries or replacement of an ancestor.
+///
+/// # Errors
+///
+/// Returns an operating-system error when the directory is unsafe, unavailable,
+/// or has an existing conflicting handle.
+pub fn open_owner_restricted_directory_excluding_rename(path: &Path) -> io::Result<File> {
+    let identity = current_process_identity().map_err(security_io_error)?;
+    let handle = open_path_handle(path, GENERIC_READ, true)?;
+    verify_directory_handle(&handle)?;
+    verify_owner_only_handle_with_inheritance(
+        handle.as_raw_handle().cast::<c_void>(),
+        &identity.sid,
+        OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
+        true,
+    )?;
+    Ok(File::from(handle))
+}
+
 fn open_owner_restricted_file_with_sharing(
     path: &Path,
     share: u32,
@@ -931,8 +953,8 @@ mod tests {
         OBJECT_INHERIT_ACE, OwnedSecurityDescriptor, WindowsAccountVerifier,
         create_or_verify_owner_restricted_file, create_owner_restricted_named_pipe,
         current_process_identity, ensure_owner_restricted_directory,
-        open_or_create_owner_restricted_file, open_owner_restricted_file,
-        open_owner_restricted_file_excluding_writers, open_path_handle,
+        open_or_create_owner_restricted_file, open_owner_restricted_directory_excluding_rename,
+        open_owner_restricted_file, open_owner_restricted_file_excluding_writers, open_path_handle,
         replace_owner_restricted_file, security_attributes, verify_owner_only_handle, wide_path,
     };
 
@@ -1040,6 +1062,22 @@ mod tests {
     }
 
     #[test]
+    fn owner_restricted_directory_guard_excludes_rename() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("private");
+        let renamed = root.path().join("renamed");
+        ensure_owner_restricted_directory(&directory).unwrap();
+        let guard = open_owner_restricted_directory_excluding_rename(&directory).unwrap();
+        assert!(std::fs::rename(&directory, &renamed).is_err());
+        let child = directory.join("child");
+        create_or_verify_owner_restricted_file(&child, b"unchanged").unwrap();
+        assert_eq!(std::fs::read(&child).unwrap(), b"unchanged");
+        drop(guard);
+        std::fs::rename(&directory, &renamed).unwrap();
+        assert_eq!(std::fs::read(renamed.join("child")).unwrap(), b"unchanged");
+    }
+
+    #[test]
     fn owner_restricted_read_guard_accepts_inherited_profile_acl() {
         let root = tempfile::tempdir().unwrap();
         let profiles = root.path().join("profiles");
@@ -1085,6 +1123,9 @@ mod tests {
         );
         assert!(verify_owner_only_handle(guard.as_raw_handle().cast(), &identity.sid, 0).is_err());
         drop(directory);
+        let profile_guard = open_owner_restricted_directory_excluding_rename(&profile).unwrap();
+        assert!(std::fs::rename(&profile, profiles.join("other")).is_err());
+        drop(profile_guard);
         assert!(std::fs::OpenOptions::new().write(true).open(&path).is_err());
         drop(guard);
         assert!(std::fs::OpenOptions::new().write(true).open(&path).is_ok());
