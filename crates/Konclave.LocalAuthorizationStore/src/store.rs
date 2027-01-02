@@ -1,4 +1,7 @@
 use std::ffi::OsStr;
+#[cfg(windows)]
+use std::fs::File;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
@@ -16,6 +19,10 @@ use KonclaveLocalServiceTransport::{
 use KonclaveSecretStorage::{
     SecretStorageError, ensure_owner_protected_directory, open_or_create_owner_protected_file,
     open_owner_protected_file,
+};
+#[cfg(windows)]
+use KonclaveSecretStorage::{
+    open_owner_protected_directory_excluding_rename, open_owner_protected_file_excluding_writers,
 };
 use KonclaveUserPresence::{MAX_NATIVE_WEBAUTHN_DOCUMENT_BYTES, UserPresenceCredentialDigest};
 use rusqlite::config::DbConfig;
@@ -49,6 +56,37 @@ const _: () = assert!(MAX_PROFILE_ID_LENGTH == 32);
 const _: () = assert!(MAX_POLICY_CLAUSES == 8);
 const _: () = assert!(HarnessKind::A2AGateway.wire_value() == 5);
 const _: () = assert!(SessionCapabilities::ALL.bits() == 15);
+
+/// A validated installation and authorization store held against Windows writers.
+///
+/// The handles exclude write and delete opens on the exact files and rename or
+/// deletion of their containing directory until this value is dropped. They do
+/// not protect replacement of higher ancestors, existing writable mappings, other
+/// files, or changes after the guard is dropped.
+#[cfg(windows)]
+pub struct GuardedAuthorizationInspection {
+    installation: KonclaveLocalServiceTransport::LocalServiceInstallation,
+    fingerprint: InstallationFingerprint,
+    _directory_guard: File,
+    _installation_guard: File,
+    _database_guard: File,
+}
+
+#[cfg(windows)]
+impl GuardedAuthorizationInspection {
+    /// Returns the installation read from the guarded file.
+    #[must_use]
+    pub const fn installation(&self) -> &KonclaveLocalServiceTransport::LocalServiceInstallation {
+        &self.installation
+    }
+
+    /// Returns the fingerprint verified against the guarded authorization store.
+    #[must_use]
+    pub const fn fingerprint(&self) -> InstallationFingerprint {
+        self.fingerprint
+    }
+}
+
 const CREATE_CORE_SCHEMA_SQL: &str = "
     CREATE TABLE authorization_store_meta (
         singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
@@ -318,6 +356,127 @@ pub struct LocalAuthorizationStore {
 }
 
 impl LocalAuthorizationStore {
+    /// Inspects an existing installation and authorization store while retaining
+    /// Windows writer-exclusion handles on both files and a directory handle.
+    ///
+    /// The caller must protect higher ancestors and coordinate all other affected
+    /// state. The guard does not establish profile or target compatibility. The
+    /// inspection does not create files or modify their contents.
+    ///
+    /// # Errors
+    ///
+    /// Returns a finite storage, installation-validation, binding, schema, integrity,
+    /// or writer-conflict error.
+    #[cfg(windows)]
+    pub fn inspect_existing_guarded(
+        installation_record_path: impl AsRef<Path>,
+    ) -> Result<GuardedAuthorizationInspection, LocalAuthorizationStoreError> {
+        let installation_record_path = installation_record_path.as_ref();
+        let directory = installation_record_path
+            .parent()
+            .ok_or(LocalAuthorizationStoreError::InvalidStorage)?;
+        let directory_guard = open_owner_protected_directory_excluding_rename(directory)
+            .map_err(map_owner_protection_error)?;
+        let mut installation_guard =
+            open_owner_protected_file_excluding_writers(installation_record_path)
+                .map_err(map_owner_protection_error)?;
+        let installation = KonclaveLocalServiceTransport::LocalServiceInstallation::from_reader(
+            &mut installation_guard,
+        )
+        .map_err(|_| LocalAuthorizationStoreError::InvalidStorage)?;
+        let fingerprint = installation_fingerprint(&installation)?;
+        let database_path = authorization_store_path(installation_record_path)?;
+        let database_guard = open_owner_protected_file_excluding_writers(&database_path)
+            .map_err(map_owner_protection_error)?;
+        Self::inspect_existing(installation_record_path, fingerprint)?;
+        Ok(GuardedAuthorizationInspection {
+            installation,
+            fingerprint,
+            _directory_guard: directory_guard,
+            _installation_guard: installation_guard,
+            _database_guard: database_guard,
+        })
+    }
+
+    /// Validates existing version-2 authorization state without migrating or
+    /// initializing it.
+    ///
+    /// The installation record and database must already be owner-protected.
+    /// The caller must derive the fingerprint from the validated installation
+    /// record and exclude concurrent writers and journal-mode changes throughout
+    /// inspection. SQLite rollback journals and WAL databases are refused rather
+    /// than recovered. Success validates one authorization snapshot; it does not
+    /// lock out later changes or establish upgrade compatibility.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the installation or store is missing, unsafe,
+    /// inconsistent, unavailable, or uses an unsupported schema.
+    pub fn inspect_existing(
+        installation_record_path: impl AsRef<Path>,
+        installation_fingerprint: InstallationFingerprint,
+    ) -> Result<(), LocalAuthorizationStoreError> {
+        let installation_record_path = installation_record_path.as_ref();
+        let database_path = authorization_store_path(installation_record_path)?;
+        let _installation = open_owner_protected_file(installation_record_path)
+            .map_err(map_owner_protection_error)?;
+        #[cfg(windows)]
+        let mut database = open_owner_protected_file_excluding_writers(&database_path)
+            .map_err(map_owner_protection_error)?;
+        #[cfg(not(windows))]
+        let mut database =
+            open_owner_protected_file(&database_path).map_err(map_owner_protection_error)?;
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let mut sidecar = database_path.as_os_str().to_os_string();
+            sidecar.push(suffix);
+            match std::fs::symlink_metadata(PathBuf::from(sidecar)) {
+                Ok(_) => return Err(LocalAuthorizationStoreError::InvalidStorage),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err(LocalAuthorizationStoreError::StorageUnavailable),
+            }
+        }
+        let mut header = [0_u8; 20];
+        database.read_exact(&mut header).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::UnexpectedEof {
+                LocalAuthorizationStoreError::CorruptStorage
+            } else {
+                LocalAuthorizationStoreError::StorageUnavailable
+            }
+        })?;
+        if &header[..16] != b"SQLite format 3\0" {
+            return Err(LocalAuthorizationStoreError::CorruptStorage);
+        }
+        if header[18] != 1 || header[19] != 1 {
+            return Err(LocalAuthorizationStoreError::InvalidStorage);
+        }
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        let mut connection =
+            Connection::open_with_flags(&database_path, flags).map_err(map_open_error)?;
+        configure_connection_safety(&connection)?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Deferred)
+            .map_err(map_read_error)?;
+        let version: Option<i64> = transaction
+            .query_row(
+                "SELECT schema_version FROM authorization_store_meta WHERE singleton_id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(map_read_error)?;
+        if version != Some(i64::from(SCHEMA_VERSION)) {
+            return Err(LocalAuthorizationStoreError::UnsupportedSchema);
+        }
+        if schema_objects(&transaction)? != expected_schema_objects(SCHEMA_VERSION)? {
+            return Err(LocalAuthorizationStoreError::InvalidStorage);
+        }
+        verify_integrity(&transaction)?;
+        validate_store(&transaction, installation_fingerprint)?;
+        transaction.commit().map_err(map_read_error)
+    }
+
     /// Returns the immutable installation fingerprint this store is bound to.
     #[must_use]
     pub const fn installation_fingerprint(&self) -> InstallationFingerprint {
@@ -1372,13 +1531,7 @@ fn immediate_transaction(
 }
 
 fn configure_connection(connection: &Connection) -> Result<(), LocalAuthorizationStoreError> {
-    set_db_config(connection, DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
-    set_db_config(connection, DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
-    set_db_config(connection, DbConfig::SQLITE_DBCONFIG_WRITABLE_SCHEMA, false)?;
-    set_db_config(connection, DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER, false)?;
-    set_db_config(connection, DbConfig::SQLITE_DBCONFIG_ENABLE_VIEW, false)?;
-    set_db_config(connection, DbConfig::SQLITE_DBCONFIG_DQS_DDL, false)?;
-    set_db_config(connection, DbConfig::SQLITE_DBCONFIG_DQS_DML, false)?;
+    configure_connection_safety(connection)?;
     connection
         .busy_timeout(Duration::from_millis(
             AUTHORIZATION_STORE_BUSY_TIMEOUT_MILLISECONDS,
@@ -1394,6 +1547,19 @@ fn configure_connection(connection: &Connection) -> Result<(), LocalAuthorizatio
         .pragma_update(None, "synchronous", "FULL")
         .map_err(map_write_error)?;
     verify_pragmas(connection)
+}
+
+fn configure_connection_safety(
+    connection: &Connection,
+) -> Result<(), LocalAuthorizationStoreError> {
+    set_db_config(connection, DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+    set_db_config(connection, DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
+    set_db_config(connection, DbConfig::SQLITE_DBCONFIG_WRITABLE_SCHEMA, false)?;
+    set_db_config(connection, DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER, false)?;
+    set_db_config(connection, DbConfig::SQLITE_DBCONFIG_ENABLE_VIEW, false)?;
+    set_db_config(connection, DbConfig::SQLITE_DBCONFIG_DQS_DDL, false)?;
+    set_db_config(connection, DbConfig::SQLITE_DBCONFIG_DQS_DML, false)?;
+    Ok(())
 }
 
 fn set_db_config(

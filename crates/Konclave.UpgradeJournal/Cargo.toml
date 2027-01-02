@@ -1,0 +1,15 @@
+[package]
+name = "KonclaveUpgradeJournal"
+version = "0.1.35"
+edition = "2024"
+license = "Apache-2.0"
+rust-version = "1.88"
+
+[dependencies]
+fs4.workspace = true
+KonclaveSecretStorage = { path = "../Konclave.SecretStorage", default-features = false }
+rusqlite = { workspace = true, features = ["backup"] }
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile = "3.27.0"

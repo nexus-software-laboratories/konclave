@@ -202,7 +202,7 @@ function Resolve-InstallationLifecycle {
             if ($null -eq (Find-InstalledVersion -State $State -Version $target)) {
                 throw [InvalidOperationException]::new('installer.rollback_missing')
             }
-            return New-LifecycleDecision -Kind Rollback -TargetVersion $target
+            throw [InvalidOperationException]::new('installer.rollback_unqualified')
         }
     }
 
@@ -239,6 +239,17 @@ function Resolve-InstallationLifecycle {
     if ($activeVersion -ceq $candidate.version) {
         return New-LifecycleDecision -Kind Verify -TargetVersion $candidate.version
     }
+    $activeOrder = $null
+    $candidateOrder = $null
+    if (
+        -not [Version]::TryParse($activeVersion, [ref]$activeOrder) -or
+        -not [Version]::TryParse($candidate.version, [ref]$candidateOrder)
+    ) {
+        throw [InvalidOperationException]::new('installer.version_order_unavailable')
+    }
+    if ($candidateOrder.CompareTo($activeOrder) -le 0) {
+        throw [InvalidOperationException]::new('installer.downgrade_unqualified')
+    }
     $kind = if ($null -eq $installedCandidate) { 'Update' } else { 'Switch' }
     return New-LifecycleDecision -Kind $kind -TargetVersion $candidate.version
 }
@@ -274,12 +285,6 @@ function Complete-InstallationLifecycle {
         'Uninstall' {
             return New-InstallationState
         }
-        'Rollback' {
-            return New-InstallationState `
-                -ActiveVersion ([string]$Decision.targetVersion) `
-                -PreviousVersion ([string]$State.activeVersion) `
-                -Versions $records
-        }
         { $_ -in @('Install', 'Update', 'Switch') } {
             if ($null -eq $Candidate) {
                 throw [ArgumentException]::new('installer.candidate_required')
@@ -308,40 +313,6 @@ function Complete-InstallationLifecycle {
             throw [ArgumentException]::new('installer.unknown_decision')
         }
     }
-}
-
-function Resolve-InstallationRecovery {
-    param(
-        [Parameter(Mandatory)]
-        [ValidateSet(
-            'Prepared',
-            'PreviousStopped',
-            'CandidateInstalled',
-            'CandidateStarted',
-            'CandidateHealthy',
-            'Committed'
-        )]
-        [string]$Phase,
-
-        [AllowNull()]
-        [string]$PreviousVersion
-    )
-
-    if ($Phase -ceq 'Committed') {
-        return 'None'
-    }
-    if (
-        $Phase -in @(
-            'PreviousStopped',
-            'CandidateInstalled',
-            'CandidateStarted',
-            'CandidateHealthy'
-        ) -and
-        -not [string]::IsNullOrEmpty($PreviousVersion)
-    ) {
-        return 'RestorePrevious'
-    }
-    return 'RemoveCandidate'
 }
 
 function Resolve-AgentPluginActivation {

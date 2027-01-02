@@ -8,15 +8,18 @@
     installation. Keep checksums, provenance and assets from the same release.
     Native runtime health and plugin activation are separate lifecycle decisions.
 
-    Update failures restore and recheck the previous runtime. Ordinary uninstall
+    Update failures do not automatically restart the previous runtime. If
+    stopping its supervision fails, it may still be running. Ordinary uninstall
     retains identity, profiles and durable authority; permanent state deletion
     requires both destructive switches. Errors stop the operation rather than
     creating replacement custody or silently changing authorization policy.
 .PARAMETER Action
-    Defaults to Install. Update changes the native version; Rollback selects a
-    retained version; Status inspects installation state. PrepareMarketplace is
-    the normal marketplace setup path. ActivatePlugin is direct-install
-    compatibility. MigrateRelay uses journaled apply/abort recovery.
+    Defaults to Install. Starting or changing a recorded runtime is refused when
+    a newer or untracked version leaves activation uncertain. Update changes the
+    native version; unqualified downgrades and Rollback are refused. Status inspects
+    installation state.
+    PrepareMarketplace is the normal marketplace setup path. ActivatePlugin is
+    direct-install compatibility. MigrateRelay uses journaled apply/abort recovery.
 .PARAMETER ReleaseDirectory
     Directory containing the matching verified release assets. Required by
     actions that consume a candidate release; not a download URL or plugin cache.
@@ -24,7 +27,8 @@
     Explicit installation data-root override. Omit for the platform convention.
     Select the existing installation deliberately; do not discover another profile.
 .PARAMETER RollbackVersion
-    Exact retained version for Rollback. Omit to use the recorded previous version.
+    Exact retained version for Rollback. Rollback is currently refused until
+    compatibility is qualified; omitting this selects the recorded previous version.
 .PARAMETER RelayEndpoint
     Explicit relay URL for initialization or migration. TLS is required outside
     loopback. A route or URL alone is not enrollment authority.
@@ -138,25 +142,6 @@ function Remove-CandidateVersion {
     if (Test-Path -LiteralPath $versionRoot) {
         Remove-InstallerDirectory -Path $versionRoot
     }
-}
-
-function Restore-PreviousRuntime {
-    param(
-        [Parameter(Mandatory)]
-        $Paths,
-
-        [Parameter(Mandatory)]
-        $PreviousRecord
-    )
-
-    $previousRoot = Get-InstalledVersionRoot -Paths $Paths -Record $PreviousRecord
-    [void](Invoke-ServiceManager `
-        -Action Install `
-        -InstallRoot $previousRoot `
-        -ConfigPath $Paths.serviceConfigPath)
-    [void](Wait-InstalledRuntimeHealth `
-        -InstallRoot $previousRoot `
-        -Paths $Paths)
 }
 
 function Write-InstallationResult {
@@ -347,57 +332,11 @@ if ($Action -ceq 'Uninstall') {
 }
 
 if ($Action -ceq 'Rollback') {
-    $decision = Resolve-InstallationLifecycle `
+    [void](Resolve-InstallationLifecycle `
         -Action Rollback `
         -State $state `
-        -RollbackVersion $RollbackVersion
-    $currentRecord = Get-StateVersionRecord `
-        -State $state `
-        -Version ([string]$state.activeVersion)
-    $targetRecord = Get-StateVersionRecord `
-        -State $state `
-        -Version ([string]$decision.targetVersion)
-    $currentRoot = Get-InstalledVersionRoot -Paths $paths -Record $currentRecord
-    $targetRoot = Get-InstalledVersionRoot -Paths $paths -Record $targetRecord
-    try {
-        [void](Invoke-ServiceManager `
-            -Action Uninstall `
-            -InstallRoot $currentRoot `
-            -ConfigPath $paths.serviceConfigPath)
-        [void](Invoke-ServiceManager `
-            -Action Install `
-            -InstallRoot $targetRoot `
-            -ConfigPath $paths.serviceConfigPath)
-        [void](Wait-InstalledRuntimeHealth -InstallRoot $targetRoot -Paths $paths)
-        $nextState = Complete-InstallationLifecycle -State $state -Decision $decision
-        Write-InstallationState -Path $paths.statePath -State $nextState
-    }
-    catch {
-        $operationError = $_
-        try {
-            [void](Invoke-ServiceManager `
-                -Action Uninstall `
-                -InstallRoot $targetRoot `
-                -ConfigPath $paths.serviceConfigPath)
-            Restore-PreviousRuntime -Paths $paths -PreviousRecord $currentRecord
-        }
-        catch {
-            throw "Rollback failed and the active runtime could not be restored: $(
-                $operationError.Exception.Message
-            )`nRecovery: $($_.Exception.Message)"
-        }
-        throw $operationError
-    }
-    $plugin = Enable-InstallerAgentPlugin `
-        -InstallRoot $targetRoot `
-        -Paths $paths `
-        -Version ([string]$targetRecord.version)
-    Write-InstallationResult `
-        -ResultAction RolledBack `
-        -Version $targetRecord.version `
-        -InstallRoot $targetRoot `
-        -Plugin $plugin
-    return
+        -RollbackVersion $RollbackVersion)
+    throw 'installer.rollback_unqualified'
 }
 
 if ([string]::IsNullOrWhiteSpace($ReleaseDirectory)) {
@@ -408,6 +347,9 @@ $decision = Resolve-InstallationLifecycle `
     -Action $Action `
     -State $state `
     -Candidate $candidate.record
+if (-not [string]::IsNullOrEmpty([string]$state.activeVersion)) {
+    Assert-RecordedRuntimeRestartSafe -Paths $paths -State $state
+}
 $knownCandidate = Find-InstalledVersion `
     -State $state `
     -Version ([string]$candidate.record.version)

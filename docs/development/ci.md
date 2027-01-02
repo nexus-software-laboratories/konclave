@@ -287,10 +287,11 @@ gh workflow run publish-prerelease.yml \
 
 `Installer lifecycle conformance` runs while a pull request is draft on
 `ubuntu-latest`, `windows-latest`, and `macos-15`, then publishes one stable aggregate
-check. The platform jobs exercise pure install/update/rollback/uninstall decisions,
-owner-only state, bounded archive extraction, legacy-extension preservation, and
-failed-update recovery. Windows additionally installs, inspects, stops, and removes
-the exact limited scheduled task used by the per-user supervisor.
+check. The platform jobs exercise pure install/update/uninstall decisions,
+unqualified rollback refusal, owner-only state, bounded archive extraction,
+legacy-extension preservation, and failed-update exception handling. Windows
+additionally installs, inspects, stops, and removes the exact limited scheduled
+task used by the per-user supervisor.
 
 One hosted resolver now selects installer ownership before the platform matrix is
 expanded. Unrelated pull requests publish the stable aggregate after the resolver

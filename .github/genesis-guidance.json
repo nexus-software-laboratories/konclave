@@ -348,6 +348,13 @@
         "owner": "project:konclave"
       },
       {
+        "path": "docs/adr/adr-0037-journaled-upgrade-recovery.md",
+        "title": "ADR 0037: Journaled upgrade recovery (proposed)",
+        "section": "Architecture",
+        "order": 370,
+        "owner": "project:konclave"
+      },
+      {
         "path": "docs/protocol/compatibility.md",
         "title": "Protocol compatibility contract",
         "section": "Protocol",

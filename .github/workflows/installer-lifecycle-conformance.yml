@@ -5,19 +5,31 @@ on:
     branches: [main]
     types: [opened, synchronize, reopened]
   workflow_dispatch:
+    inputs:
+      populated_upgrade_only:
+        description: Run only the populated released-version upgrade characterization
+        type: boolean
+        default: false
 
 permissions:
   contents: read
   pull-requests: read
 
 concurrency:
-  group: installer-lifecycle-${{ github.event.pull_request.number || github.ref }}
+  group: installer-lifecycle-${{ github.event.pull_request.number || github.ref }}-${{ inputs.populated_upgrade_only && 'populated' || 'conformance' }}
   cancel-in-progress: true
 
 jobs:
+  upgrade-migration:
+    name: Upgrade migration
+    if: ${{ inputs.populated_upgrade_only != true }}
+    uses: ./.github/workflows/upgrade-migration-conformance.yml
+    permissions:
+      contents: read
+
   resolve-installer-scope:
     name: Resolve installer lifecycle scope
-    if: github.event_name != 'pull_request' || github.actor != 'dependabot[bot]'
+    if: ${{ inputs.populated_upgrade_only != true && (github.event_name != 'pull_request' || github.actor != 'dependabot[bot]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -106,7 +118,7 @@ jobs:
 
   installer-lifecycle-conformance:
     name: Installer lifecycle conformance
-    if: ${{ always() && (github.event_name != 'pull_request' || github.actor != 'dependabot[bot]') }}
+    if: ${{ always() && inputs.populated_upgrade_only != true && (github.event_name != 'pull_request' || github.actor != 'dependabot[bot]') }}
     needs:
       - resolve-installer-scope
       - installer-platform-conformance
@@ -138,3 +150,10 @@ jobs:
           else
             echo 'Installer lifecycle is not relevant to this change.'
           fi
+
+  populated-upgrade-characterization:
+    name: Populated upgrade characterization
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.populated_upgrade_only == true }}
+    uses: ./.github/workflows/populated-upgrade-characterization.yml
+    permissions:
+      contents: read

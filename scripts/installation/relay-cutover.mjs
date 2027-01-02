@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { backup, DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
-const [phase, installation, data, source, destination, count] = process.argv.slice(2);
+const [phase, installation, data, source, destination, count, schema] = process.argv.slice(2);
 const profileCount = Number(count);
 let stage = 'setup';
 
@@ -22,6 +22,30 @@ function principals(directory) {
       .all();
     check(rows.length === profileCount);
     return rows.map((row) => row.id);
+  } finally {
+    db.close();
+  }
+}
+
+function retainedGrant(directory, profile) {
+  const db = new DatabaseSync(join(directory, 'service', 'konclave-local-authorization.sqlite3'), {
+    readOnly: true,
+  });
+  try {
+    const rows = db
+      .prepare(`
+        SELECT hex(grant_id) AS grant_id, hex(issuer_key_id) AS issuer_key_id,
+          issuer_key_version, hex(session_public_key) AS session_public_key,
+          hex(issuer_client_instance) AS issuer_client_instance,
+          hex(issuance_request_id) AS issuance_request_id,
+          harness, evidence_bits, policy_version, issued_at_unix_milliseconds,
+          expires_at_unix_milliseconds, capabilities
+        FROM authorization_grant
+        WHERE profile_id = ? AND state = 1 AND expires_at_unix_milliseconds > ?
+      `)
+      .all(profile, Date.now());
+    check(rows.length === 1);
+    return rows[0];
   } finally {
     db.close();
   }
@@ -77,7 +101,44 @@ async function exercise() {
     provisionRoutes();
     return 'provisioned';
   }
-  check(['prepare', 'restored', 'destination'].includes(phase));
+  if (phase === 'prepare-authorization-guard') {
+    stage = 'authorization';
+    const schema = Number(source);
+    check(schema === 2 || schema === 3);
+    const original = new DatabaseSync(
+      join(data, 'service', 'konclave-local-authorization.sqlite3'),
+      { readOnly: true },
+    );
+    try {
+      await backup(original, destination);
+    } finally {
+      original.close();
+    }
+    const copy = new DatabaseSync(destination);
+    try {
+      const meta = copy
+        .prepare(
+          'SELECT schema_version, installation_fingerprint FROM authorization_store_meta WHERE singleton_id = 1',
+        )
+        .get();
+      check(meta.schema_version === 2 && meta.installation_fingerprint.length === 32);
+      const fingerprint = Buffer.from(meta.installation_fingerprint);
+      fingerprint[0] ^= 0xff;
+      check(
+        copy
+          .prepare(
+            'UPDATE authorization_store_meta SET schema_version = ?, installation_fingerprint = ? WHERE singleton_id = 1',
+          )
+          .run(schema, fingerprint).changes === 1,
+      );
+    } finally {
+      copy.close();
+    }
+    return 'prepared';
+  }
+  check(['prepare', 'restored', 'destination', 'prepare-upgrade', 'finish-upgrade'].includes(phase));
+  const preparing = phase === 'prepare' || phase === 'prepare-upgrade';
+  const finishing = phase === 'destination' || phase === 'finish-upgrade';
   const moduleDir = join(installation, 'share', 'konclave', 'client');
   const { connectInstalledService } = await import(pathToFileURL(join(moduleDir, 'client.mjs')));
   const environment = {
@@ -89,25 +150,73 @@ async function exercise() {
     stage = 'profiles';
     for (let i = 0; i < profileCount; i++) {
       // Initial enrollment is not a migration and has its own 16-per-second limit.
-      if (phase === 'prepare' && i > 0 && i % 16 === 0) await delay(1000);
+      if (preparing && i > 0 && i % 16 === 0) await delay(1000);
       const profile = `session-${i.toString(16).padStart(24, '0')}`;
       const client = await connectInstalledService(environment, moduleDir, profile);
       clients.push(client);
       const { device_id } = await client.request('get_identity', {});
       check(/^[a-f0-9]{64}$/.test(device_id));
       devices.push(device_id);
+      if (phase === 'prepare-upgrade' || phase === 'finish-upgrade') {
+        const expected = Number(schema);
+        check(Number.isSafeInteger(expected) && expected > 0);
+        const db = new DatabaseSync(join(data, 'profiles', profile, 'profile.sqlite'), {
+          readOnly: true,
+        });
+        try {
+          check(db.prepare('PRAGMA user_version').get().user_version === expected);
+        } finally {
+          db.close();
+        }
+      }
     }
     check(new Set(devices).size === profileCount);
+    let grant = null;
+    if (phase === 'prepare-upgrade' || phase === 'finish-upgrade') {
+      stage = 'authorization';
+      const retainedProfile = 'session-000000000000000000000002';
+      await clients[2].retire();
+      clients[2] = null;
+      grant = retainedGrant(data, retainedProfile);
+      let denied = false;
+      try {
+        const suspended = await connectInstalledService(
+          environment,
+          moduleDir,
+          'session-ffffffffffffffffffffffff',
+        );
+        await suspended.retire();
+      } catch (error) {
+        denied = error?.code === 'profile_suspended';
+      }
+      check(denied);
+    }
     const [alice, bob] = clients;
     stage = 'conversation';
-    if (phase === 'prepare') await pair(alice, bob, devices[1]);
+    if (preparing) await pair(alice, bob, devices[1]);
     const { conversation_ids } = await alice.request('list_conversations', {});
     check(conversation_ids.length === 1);
     const [conversation_id] = conversation_ids;
     const messages = ['before relay cutover', 'after relay cutover'];
+    const verifyPendingDelivery = async () => {
+      stage = 'pending-delivery';
+      const delivery = await bob.request('get_message_delivery_status', {
+        conversation_id,
+        message_id: '01'.repeat(16),
+      });
+      check(delivery.message_status === 'awaiting_harness_delivery');
+    };
+    if (phase === 'finish-upgrade') await verifyPendingDelivery();
     if (phase !== 'restored') {
       stage = 'send';
-      const index = phase === 'prepare' ? 0 : 1;
+      if (phase === 'finish-upgrade') {
+        await alice.request('send_message', {
+          conversation_id,
+          message_id: '01'.repeat(16),
+          text: messages[0],
+        });
+      }
+      const index = preparing ? 0 : 1;
       await alice.request('send_message', {
         conversation_id,
         message_id: `0${index + 1}`.repeat(16),
@@ -118,7 +227,7 @@ async function exercise() {
     for (const client of [alice, bob]) {
       await client.request('sync_messages', { conversation_id });
       const history = await client.request('read_messages', { conversation_id, limit: 10 });
-      check(history.messages.length === (phase === 'destination' ? 2 : 1));
+      check(history.messages.length === (finishing ? 2 : 1));
       for (const [index, text] of messages.slice(0, history.messages.length).entries()) {
         check(
           history.messages.filter(
@@ -130,14 +239,16 @@ async function exercise() {
         );
       }
     }
+    if (phase === 'prepare-upgrade') await verifyPendingDelivery();
     stage = 'principals';
     return JSON.stringify([
       devices,
       conversation_id,
       principals(phase === 'destination' ? destination : source),
+      grant,
     ]);
   } finally {
-    await Promise.all(clients.map((client) => client.retire()));
+    await Promise.all(clients.filter(Boolean).map((client) => client.retire()));
   }
 }
 

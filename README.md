@@ -71,7 +71,7 @@ supervisor, and requires health before reporting the Agent Plugin ready. Users t
 register `nexus-software-laboratories/konclave` as a Copilot marketplace and install
 `konclave@konclave`. See
 [Install an unsigned prerelease](docs/distribution/installation.md) for install,
-update, rollback, and uninstall commands.
+update, and uninstall commands and the current rollback limitations.
 
 For a manually extracted development package, configure the installation once:
 

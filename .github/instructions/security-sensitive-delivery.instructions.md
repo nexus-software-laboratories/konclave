@@ -1,5 +1,5 @@
 ---
-applyTo: "Cargo.toml,crates/**/Cargo.toml,apps/**/Cargo.toml,crates/Konclave.*Security/**/*.rs,crates/Konclave.CryptographicCore/**/*.rs,crates/Konclave.LocalAuthorizationStore/**/*.rs,crates/Konclave.LocalServiceTransport/**/*.rs,apps/Konclave.LocalDaemon/**/*.rs,.github/workflows/**/*.yml"
+applyTo: "Cargo.toml,crates/**/Cargo.toml,apps/**/Cargo.toml,crates/Konclave.*Security/**/*.rs,crates/Konclave.CryptographicCore/**/*.rs,crates/Konclave.LocalAuthorizationStore/**/*.rs,crates/Konclave.LocalServiceTransport/**/*.rs,crates/Konclave.UpgradeJournal/**/*.rs,apps/Konclave.LocalDaemon/**/*.rs,.github/workflows/**/*.yml"
 scope: "new crates and security-sensitive state machines"
 ---
 
@@ -18,3 +18,5 @@ scope: "new crates and security-sensitive state machines"
   builds and unrelated workflows are not substitute evidence.
 - Complete workspace, platform, package, and acceptance matrices run only after the
   focused component gate is green.
+- Windows ownership and ACL fixtures must construct and verify the intended owner and
+  inheritance explicitly; a process token's default owner can differ from its user.

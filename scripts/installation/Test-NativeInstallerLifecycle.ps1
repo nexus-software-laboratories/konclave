@@ -5,8 +5,12 @@ param(
     [string]$Repository = 'nexus-software-laboratories/konclave',
     [string]$BaselineTag = 'v0.1.0',
     [string]$CandidateTag = 'v0.1.27',
+    [int]$BaselineProfileSchema = 0,
+    [int]$CandidateProfileSchema = 0,
     [switch]$UseCandidateInstaller,
-    [switch]$RelayCutoverOnly
+    [switch]$RelayCutoverOnly,
+    [switch]$PopulatedUpgradeOnly,
+    [switch]$InterruptAfterHealth
 )
 
 $ErrorActionPreference = 'Stop'
@@ -14,12 +18,23 @@ $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) {
     throw 'Native installer lifecycle acceptance requires Windows.'
 }
-if ($RelayCutoverOnly -and (
+if (($RelayCutoverOnly -or $PopulatedUpgradeOnly) -and (
     $UseCandidateInstaller -or $env:GITHUB_ACTIONS -cne 'true' -or
     $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
     @(Get-ScheduledTask | Where-Object TaskName -CEQ 'KonclaveLocalService').Count -ne 0
 )) {
-    throw 'Cutover acceptance requires a clean GitHub-hosted Windows runner and the source installer.'
+    throw 'Populated acceptance requires a clean GitHub-hosted Windows runner and the source installer.'
+}
+if ($RelayCutoverOnly -and $PopulatedUpgradeOnly) {
+    throw 'Select only one populated acceptance scenario.'
+}
+if ($InterruptAfterHealth -and -not $PopulatedUpgradeOnly) {
+    throw 'Interrupted upgrade acceptance requires the populated fixture.'
+}
+if ($PopulatedUpgradeOnly -and (
+    $BaselineProfileSchema -le 0 -or $CandidateProfileSchema -le 0
+)) {
+    throw 'Populated upgrade acceptance requires both expected profile schema versions.'
 }
 $baselineMatch = [regex]::Match($BaselineTag, '^v([0-9]+\.[0-9]+\.[0-9]+)$')
 $candidateMatch = [regex]::Match($CandidateTag, '^v([0-9]+\.[0-9]+\.[0-9]+)$')
@@ -200,6 +215,75 @@ function Invoke-Installer {
     return ($output -join "`n") | ConvertFrom-Json -Depth 20
 }
 
+function Invoke-InterruptedInstaller {
+    param(
+        [string]$Installer,
+        [string]$DataRoot,
+        [string]$ReleaseDirectory,
+
+        [Parameter(Mandatory)]
+        [scriptblock]$BeforeInterruption
+    )
+
+    $runtimePath = Join-Path (Split-Path -Parent $Installer) 'InstallationRuntime.Functions.ps1'
+    $original = [IO.File]::ReadAllBytes($runtimePath)
+    $runtime = [Text.Encoding]::UTF8.GetString($original)
+    $boundary = '            & $HealthInvoker $CandidateRoot $Paths'
+    if ([regex]::Matches($runtime, [regex]::Escape($boundary)).Count -ne 1) {
+        throw 'Installer activation boundary is unavailable or ambiguous.'
+    }
+    $instrumented = $runtime.Replace(
+        $boundary,
+        $boundary + "`n" +
+            "            [Console]::Out.WriteLine('target-healthy')`n" +
+            "            [void][Console]::In.ReadLine()"
+    )
+    $process = $null
+    try {
+        [IO.File]::WriteAllText($runtimePath, $instrumented, [Text.UTF8Encoding]::new($false))
+        $start = [Diagnostics.ProcessStartInfo]::new()
+        $start.FileName = (Get-Process -Id $PID).Path
+        $start.UseShellExecute = $false
+        $start.CreateNoWindow = $true
+        $start.RedirectStandardInput = $true
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        foreach ($argument in @(
+            '-NoLogo', '-NoProfile', '-NonInteractive', '-File', $Installer,
+            '-Action', 'Update', '-DataRoot', $DataRoot,
+            '-ReleaseDirectory', $ReleaseDirectory
+        )) {
+            [void]$start.ArgumentList.Add($argument)
+        }
+        $process = [Diagnostics.Process]::Start($start)
+        $stderr = $process.StandardError.ReadToEndAsync()
+        $signal = $process.StandardOutput.ReadLineAsync().WaitAsync(
+            [TimeSpan]::FromMinutes(4)
+        ).GetAwaiter().GetResult()
+        if ($signal -cne 'target-healthy' -or $process.HasExited) {
+            throw 'Installer did not reach the target activation boundary.'
+        }
+        & $BeforeInterruption
+        Stop-Process -Id $process.Id -ErrorAction Stop
+        $process.WaitForExit()
+        [void]$stderr.GetAwaiter().GetResult()
+    }
+    finally {
+        try {
+            if ($null -ne $process) {
+                if (-not $process.HasExited) {
+                    Stop-Process -Id $process.Id -ErrorAction Stop
+                    $process.WaitForExit()
+                }
+                $process.Dispose()
+            }
+        }
+        finally {
+            [IO.File]::WriteAllBytes($runtimePath, $original)
+        }
+    }
+}
+
 function Assert-InstallerAction {
     param(
         $Result,
@@ -376,6 +460,23 @@ try {
         RelayEndpoint = $endpoint
         AuthorizationPolicy = 'account-trusted'
     }
+    if ($PopulatedUpgradeOnly) {
+        . (Join-Path $currentInstallerRoot 'InstallationRuntime.Functions.ps1')
+        . (Join-Path $PSScriptRoot 'InstalledRelayCutover.Functions.ps1')
+        $keyDirectory = Join-Path $root 'profile-keys'
+        [void](Set-OwnerOnlyDirectory -Path $keyDirectory)
+        $profiles = @(0..16 | ForEach-Object { 'session-{0:x24}' -f $_ }) +
+            @('session-ffffffffffffffffffffffff')
+        foreach ($profile in $profiles) {
+            $key = [byte[]]::new(32)
+            [Security.Cryptography.RandomNumberGenerator]::Fill($key)
+            $keyPath = Join-Path $keyDirectory "$profile.key"
+            [IO.File]::WriteAllBytes($keyPath, $key)
+            Set-OwnerOnlyFile -Path $keyPath
+            [Array]::Clear($key, 0, $key.Length)
+        }
+        $installArguments.ProfileKeyDirectory = $keyDirectory
+    }
     $installed = Invoke-Installer -Installer $installer -Arguments $installArguments
     if ($RelayCutoverOnly) {
         Assert-InstallerAction $installed Install $candidateVersion
@@ -399,6 +500,135 @@ try {
     Assert-InstallerAction -Result $installed -Action Install -Version $baselineVersion
     Write-Output 'lifecycle: baseline installed'
     $managerInstallRoot = [string]$installed.installRoot
+
+    if ($PopulatedUpgradeOnly) {
+        Test-ReleasedInstallationVersionGuard `
+            -InstallRoot $managerInstallRoot `
+            -DataRoot $dataRoot `
+            -FixtureRoot $root
+        [void](Invoke-NativeCommand (Join-Path $managerInstallRoot 'bin' 'konclave.exe') @(
+            'authorization',
+            'suspend-profile',
+            '--profile-root',
+            $profileRoot,
+            '--profile',
+            'session-ffffffffffffffffffffffff'
+        ))
+        $probe = @{
+            InstallRoot = $managerInstallRoot
+            DataRoot = $dataRoot
+            SourceState = $relayState
+            DestinationState = $relayState
+            Count = 17
+        }
+        $grantProbe = Start-GrantReconnectProbe -InstallRoot $managerInstallRoot -DataRoot $dataRoot
+        try {
+            $before = Invoke-InstalledRelayProbe `
+                -Phase 'prepare-upgrade' `
+                -ExpectedProfileSchema $BaselineProfileSchema `
+                @probe
+            if ($InterruptAfterHealth) {
+                $paths = Get-InstallationPaths -DataRoot $dataRoot
+                $candidate = Get-ReleaseInstallationCandidate -ReleaseDirectory $candidateRelease
+                $candidateRoot = Join-Path `
+                    $paths.versionsRoot `
+                    ([string]$candidate.record.version) `
+                    ([string]$candidate.record.rootDirectory)
+                $beforeInterruption = {
+                    $probe.InstallRoot = $candidateRoot
+                    $during = Invoke-InstalledRelayProbe `
+                        -Phase 'finish-upgrade' `
+                        -ExpectedProfileSchema $CandidateProfileSchema `
+                        @probe
+                    if ($during -cne $before) {
+                        throw 'Candidate changed retained identities before interruption.'
+                    }
+                }
+                Invoke-InterruptedInstaller `
+                    -Installer $installer `
+                    -DataRoot $dataRoot `
+                    -ReleaseDirectory $candidateRelease `
+                    -BeforeInterruption $beforeInterruption
+                $managerInstallRoot = Get-InstalledVersionRoot -Paths $paths -Record $candidate.record
+                $interruptedState = Read-InstallationState -Path $paths.statePath
+                if ([string]$interruptedState.activeVersion -cne $baselineVersion) {
+                    throw 'Interrupted upgrade unexpectedly published the candidate version.'
+                }
+                $failure = ''
+                try {
+                    [void](Invoke-Installer -Installer $installer -Arguments $installArguments)
+                }
+                catch {
+                    $failure = $_.Exception.Message
+                }
+                if ($failure -cne 'installer.recovery_required') {
+                    throw 'Interrupted upgrade did not refuse the recorded source.'
+                }
+                $tasks = @(Get-ScheduledTask | Where-Object TaskName -CEQ 'KonclaveLocalService')
+                if (
+                    $tasks.Count -ne 1 -or
+                    @($tasks[0].Actions).Count -ne 1 -or
+                    -not ([string]$tasks[0].Actions[0].Execute).Equals(
+                        (Join-Path $managerInstallRoot 'bin' 'KonclaveLocalService.exe'),
+                        [StringComparison]::OrdinalIgnoreCase
+                    )
+                ) {
+                    throw 'Interrupted upgrade changed candidate supervision.'
+                }
+                & $manager -Action Stop -InstallRoot $managerInstallRoot -ConfigPath $managerConfig
+                & $manager -Action Start -InstallRoot $managerInstallRoot -ConfigPath $managerConfig
+                [void](Wait-InstalledRuntimeHealth -InstallRoot $managerInstallRoot -Paths $paths)
+            }
+            else {
+                $updated = Invoke-Installer -Installer $installer -Arguments @{
+                    Action = 'Update'
+                    ReleaseDirectory = $candidateRelease
+                    DataRoot = $dataRoot
+                }
+                Assert-InstallerAction -Result $updated -Action Update -Version $candidateVersion
+                $managerInstallRoot = [string]$updated.installRoot
+            }
+            Test-ReleasedInstallationVersionGuard `
+                -InstallRoot $managerInstallRoot `
+                -DataRoot $dataRoot `
+                -FixtureRoot $root
+            $probe.InstallRoot = $managerInstallRoot
+            $grantProbe.StandardInput.WriteLine('verify')
+            Receive-GrantReconnectSignal -Process $grantProbe -Expected 'verified'
+            $after = Invoke-InstalledRelayProbe `
+                -Phase 'finish-upgrade' `
+                -ExpectedProfileSchema $CandidateProfileSchema `
+                @probe
+            if ($after -cne $before) {
+                throw 'Upgrade changed the profile identities, conversation, or relay principals.'
+            }
+            $grantProbe.StandardInput.WriteLine('stop')
+            $grantProbe.StandardInput.Close()
+            Receive-GrantReconnectSignal -Process $grantProbe -Expected 'retired'
+            $grantProbe.WaitForExit()
+            if ($grantProbe.ExitCode -ne 0) {
+                throw 'Grant reconnect probe exited unsuccessfully.'
+            }
+        }
+        finally {
+            Stop-InstallationProbeProcess -Process $grantProbe
+        }
+        if ($InterruptAfterHealth) {
+            & $manager -Action Uninstall -InstallRoot $managerInstallRoot -ConfigPath $managerConfig
+        }
+        else {
+            $uninstalled = Invoke-Installer $installer @{ Action = 'Uninstall'; DataRoot = $dataRoot }
+            Assert-InstallerAction $uninstalled Uninstalled $candidateVersion
+        }
+        $managerInstallRoot = $null
+        if ($InterruptAfterHealth) {
+            Write-Output 'Interrupted populated upgrade restarted the target and refused the recorded source.'
+        }
+        else {
+            Write-Output 'Populated upgrade preserved identities, authorization, conversation, pending delivery, and exact retry.'
+        }
+        return
+    }
 
     $profileSentinel = Join-Path $dataRoot 'profiles' 'retained-profile.sqlite3'
     [IO.File]::WriteAllText($profileSentinel, 'retained-profile')
@@ -513,32 +743,53 @@ try {
         throw 'Direct activation did not leave exactly one Konclave plugin.'
     }
 
-    $updated = Invoke-Installer -Installer $installer -Arguments @{
-        Action = 'Update'
-        ReleaseDirectory = $candidateRelease
-        DataRoot = $dataRoot
-    }
-    Assert-InstallerAction -Result $updated -Action Update -Version $candidateVersion
-    Write-Output 'lifecycle: candidate updated'
-    $candidateInstallRoot = [string]$updated.installRoot
-
-    $rolledBack = Invoke-Installer -Installer $installer -Arguments @{
-        Action = 'Rollback'
-        DataRoot = $dataRoot
-    }
-    Assert-InstallerAction -Result $rolledBack -Action RolledBack -Version $baselineVersion
-    Write-Output 'lifecycle: candidate rolled back'
-    $managerInstallRoot = [string]$rolledBack.installRoot
-
+    $paths = Get-InstallationPaths -DataRoot $dataRoot
+    $originalState = Read-InstallationState -Path $paths.statePath
+    $candidate = Get-ReleaseInstallationCandidate -ReleaseDirectory $candidateRelease
+    $candidateInstallRoot = Join-Path `
+        $paths.versionsRoot `
+        ([string]$candidate.record.version) `
+        ([string]$candidate.record.rootDirectory)
     $candidateService = Join-Path $candidateInstallRoot 'bin' 'KonclaveLocalService.exe'
     $healthyCandidateService = "$candidateService.healthy"
-    Move-Item -LiteralPath $candidateService -Destination $healthyCandidateService
-    Copy-Item -LiteralPath (
-        Join-Path $env:SystemRoot 'System32' 'where.exe'
-    ) -Destination $candidateService
+    $faultInstaller = $null
+    if ($UseCandidateInstaller) {
+        $candidateFiles = Install-ReleaseCandidateFiles -Paths $paths -Candidate $candidate
+        if (-not $candidateFiles.created) {
+            throw 'Candidate fixture unexpectedly reused an existing installation.'
+        }
+        $fixtureState = New-InstallationState `
+            -ActiveVersion ([string]$originalState.activeVersion) `
+            -PreviousVersion ([string]$originalState.previousVersion) `
+            -Versions (@($originalState.versions) + @($candidate.record))
+        Write-InstallationState -Path $paths.statePath -State $fixtureState
+        Move-Item -LiteralPath $candidateService -Destination $healthyCandidateService
+        Copy-Item -LiteralPath (
+            Join-Path $env:SystemRoot 'System32' 'where.exe'
+        ) -Destination $candidateService
+    }
+    else {
+        $faultInstaller = Join-Path (Split-Path -Parent $installer) 'Install-Konclave.Fault.ps1'
+        $installerSource = [IO.File]::ReadAllText($installer)
+        $boundary = '$candidateRoot = [string]$installedCandidate.root'
+        if ([regex]::Matches($installerSource, [regex]::Escape($boundary)).Count -ne 1) {
+            throw 'Installer candidate boundary is unavailable or ambiguous.'
+        }
+        $fault = @'
+$candidateService = Join-Path $candidateRoot 'bin' 'KonclaveLocalService.exe'
+Move-Item -LiteralPath $candidateService -Destination "$candidateService.healthy"
+Copy-Item -LiteralPath (Join-Path $env:SystemRoot 'System32' 'where.exe') -Destination $candidateService
+'@
+        [IO.File]::WriteAllText(
+            $faultInstaller,
+            $installerSource.Replace($boundary, "$boundary`n$fault"),
+            [Text.UTF8Encoding]::new($false)
+        )
+    }
     $updateFailed = $false
     try {
-        [void](Invoke-Installer -Installer $installer -Arguments @{
+        $updateInstaller = if ($null -eq $faultInstaller) { $installer } else { $faultInstaller }
+        [void](Invoke-Installer -Installer $updateInstaller -Arguments @{
             Action = 'Update'
             ReleaseDirectory = $candidateRelease
             DataRoot = $dataRoot
@@ -548,8 +799,13 @@ try {
         $updateFailed = $true
     }
     finally {
-        Remove-Item -LiteralPath $candidateService -Force
-        Move-Item -LiteralPath $healthyCandidateService -Destination $candidateService
+        if (Test-Path -LiteralPath $healthyCandidateService -PathType Leaf) {
+            Remove-Item -LiteralPath $candidateService -Force
+            Move-Item -LiteralPath $healthyCandidateService -Destination $candidateService
+        }
+        if ($null -ne $faultInstaller) {
+            Remove-Item -LiteralPath $faultInstaller -Force
+        }
     }
     if (-not $updateFailed) {
         throw 'Unhealthy update unexpectedly succeeded.'
@@ -561,11 +817,26 @@ try {
     if ([string]$state.activeVersion -cne $baselineVersion) {
         throw 'Failed update did not retain the previous active version.'
     }
-    $status = Invoke-Installer -Installer $installer -Arguments @{
-        Action = 'Status'
-        DataRoot = $dataRoot
+    $statusFailed = $false
+    $status = $null
+    try {
+        $status = Invoke-Installer -Installer $installer -Arguments @{
+            Action = 'Status'
+            DataRoot = $dataRoot
+        }
     }
-    Assert-InstallerAction -Result $status -Action Healthy -Version $baselineVersion
+    catch {
+        $statusFailed = $true
+    }
+    if ($UseCandidateInstaller) {
+        if ($statusFailed) {
+            throw 'The released installer did not restore its previous runtime.'
+        }
+        Assert-InstallerAction -Result $status -Action Healthy -Version $baselineVersion
+    }
+    elseif (-not $statusFailed) {
+        throw 'Failed update unexpectedly left a healthy supervised runtime.'
+    }
     if (
         @(Get-KonclavePluginRecords).Count -ne 1 -or
         -not (Test-Path -LiteralPath (
@@ -574,16 +845,110 @@ try {
     ) {
         throw 'Status changed installer-owned Agent Plugin state.'
     }
-    Write-Output 'lifecycle: previous runtime restored'
+    Write-Output 'lifecycle: failed update supervision behavior verified'
 
-    $updatedAgain = Invoke-Installer -Installer $installer -Arguments @{
+    if (-not $UseCandidateInstaller) {
+        $reinstallFailure = ''
+        try {
+            [void](Invoke-Installer -Installer $installer -Arguments $installArguments)
+        }
+        catch {
+            $reinstallFailure = $_.Exception.Message
+        }
+        if ($reinstallFailure -cne 'installer.recovery_required') {
+            throw 'Reinstall did not refuse the recorded source after attempted activation.'
+        }
+        if (@(Get-ScheduledTask | Where-Object TaskName -CEQ 'KonclaveLocalService').Count -ne 0) {
+            throw 'Reinstall created supervision for the recorded source after attempted activation.'
+        }
+        Write-Output 'lifecycle: recorded source restart refused after failed activation'
+    }
+
+    # The substituted executable above did not open or modify the profile.
+    Write-InstallationState -Path $paths.statePath -State $originalState
+    Remove-InstallerDirectory -Path (Join-Path $paths.versionsRoot $candidateVersion)
+    if (-not $UseCandidateInstaller) {
+        $untracked = Join-Path $paths.versionsRoot '0.1.9999'
+        New-Item -ItemType Directory -Path $untracked | Out-Null
+        try {
+            $failure = ''
+            try {
+                [void](Invoke-Installer -Installer $installer -Arguments @{
+                    Action = 'Update'
+                    ReleaseDirectory = $candidateRelease
+                    DataRoot = $dataRoot
+                })
+            }
+            catch {
+                $failure = $_.Exception.Message
+            }
+            if ($failure -cne 'installer.recovery_required') {
+                throw 'Update did not refuse another untracked version.'
+            }
+            if (Test-Path -LiteralPath (Join-Path $paths.versionsRoot $candidateVersion)) {
+                throw 'Refused update installed candidate files.'
+            }
+        }
+        finally {
+            Remove-Item -LiteralPath $untracked -Force
+        }
+    }
+    $updated = Invoke-Installer -Installer $installer -Arguments @{
         Action = 'Update'
         ReleaseDirectory = $candidateRelease
         DataRoot = $dataRoot
     }
-    Assert-InstallerAction -Result $updatedAgain -Action Switch -Version $candidateVersion
-    Write-Output 'lifecycle: retained candidate reactivated'
-    $managerInstallRoot = [string]$updatedAgain.installRoot
+    Assert-InstallerAction -Result $updated -Action Update -Version $candidateVersion
+    Write-Output 'lifecycle: candidate updated'
+    $managerInstallRoot = [string]$updated.installRoot
+
+    if ($UseCandidateInstaller) {
+        $rolledBack = Invoke-Installer -Installer $installer -Arguments @{
+            Action = 'Rollback'
+            DataRoot = $dataRoot
+        }
+        Assert-InstallerAction -Result $rolledBack -Action RolledBack -Version $baselineVersion
+        $updatedAgain = Invoke-Installer -Installer $installer -Arguments @{
+            Action = 'Update'
+            ReleaseDirectory = $candidateRelease
+            DataRoot = $dataRoot
+        }
+        Assert-InstallerAction -Result $updatedAgain -Action Switch -Version $candidateVersion
+        $managerInstallRoot = [string]$updatedAgain.installRoot
+    }
+    else {
+        foreach ($case in @(
+            @{
+                arguments = @{ Action = 'Rollback'; DataRoot = $dataRoot }
+                expected = 'installer.rollback_unqualified'
+            },
+            @{
+                arguments = @{
+                    Action = 'Update'
+                    ReleaseDirectory = $baselineRelease
+                    DataRoot = $dataRoot
+                }
+                expected = 'installer.downgrade_unqualified'
+            }
+        )) {
+            $failure = ''
+            try {
+                [void](Invoke-Installer -Installer $installer -Arguments $case.arguments)
+            }
+            catch {
+                $failure = $_.Exception.Message
+            }
+            if ($failure -cne $case.expected) {
+                throw "Expected downgrade refusal '$($case.expected)', received '$failure'."
+            }
+            $status = Invoke-Installer -Installer $installer -Arguments @{
+                Action = 'Status'
+                DataRoot = $dataRoot
+            }
+            Assert-InstallerAction -Result $status -Action Healthy -Version $candidateVersion
+        }
+        Write-Output 'lifecycle: unqualified downgrades rejected without stopping the service'
+    }
     $activatedAgain = Invoke-Installer -Installer $installer -Arguments @{
         Action = 'ActivatePlugin'
         DataRoot = $dataRoot
@@ -674,6 +1039,18 @@ finally {
     $env:LOCALAPPDATA = $previousLocalAppData
     $tasks = @(Get-ScheduledTask | Where-Object TaskName -CEQ 'KonclaveLocalService')
     if ($null -ne $manager -and $tasks.Count -ne 0) {
+        if ($InterruptAfterHealth) {
+            $taskAction = @($tasks[0].Actions)[0]
+            $binary = [string]$taskAction.Execute
+            $taskRoot = Split-Path -Parent (Split-Path -Parent $binary)
+            if (-not $taskRoot.StartsWith(
+                $root + [IO.Path]::DirectorySeparatorChar,
+                [StringComparison]::OrdinalIgnoreCase
+            )) {
+                throw 'Interrupted fixture found supervision outside its isolated installation.'
+            }
+            $managerInstallRoot = $taskRoot
+        }
         if ($null -eq $managerInstallRoot) {
             $taskAction = @($tasks[0].Actions)[0]
             $binary = [string]$taskAction.Execute
@@ -704,4 +1081,4 @@ finally {
     }
 }
 
-Write-Output 'Native installer clean, repeat, update, recovery, rollback, and uninstall passed.'
+Write-Output 'Native installer lifecycle acceptance passed.'

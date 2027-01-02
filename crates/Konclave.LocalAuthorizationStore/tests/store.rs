@@ -36,7 +36,12 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
-        let service_root = root.path().join("service");
+        // SQLite refuses symlinks in any database path component.
+        #[cfg(unix)]
+        let root_path = root.path().canonicalize().unwrap();
+        #[cfg(not(unix))]
+        let root_path = root.path().to_path_buf();
+        let service_root = root_path.join("service");
         ensure_owner_protected_directory(&service_root).unwrap();
         let installation_path = service_root.join(LOCAL_SERVICE_INSTALLATION_FILE);
         Self {
@@ -526,6 +531,261 @@ fn fingerprint_mismatch_fails_closed() {
 }
 
 #[test]
+fn inspection_validates_populated_state_without_changing_files() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    store.suspend_profile(&profile("alice"), NOW + 1).unwrap();
+    drop(store);
+    let database = fixture.database_path();
+    let before = std::fs::read(&database).unwrap();
+    let before_entries = std::fs::read_dir(database.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect::<std::collections::BTreeSet<_>>();
+
+    LocalAuthorizationStore::inspect_existing(&fixture.installation_path, fixture.fingerprint)
+        .unwrap();
+    assert_eq!(
+        LocalAuthorizationStore::inspect_existing(
+            &fixture.installation_path,
+            InstallationFingerprint::from_bytes([8; 32]),
+        ),
+        Err(LocalAuthorizationStoreError::InstallationMismatch)
+    );
+    assert_eq!(std::fs::read(&database).unwrap(), before);
+    let after_entries = std::fs::read_dir(database.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(after_entries, before_entries);
+}
+
+#[cfg(windows)]
+#[test]
+fn inspection_refuses_an_open_sqlite_writer() {
+    let fixture = Fixture::new();
+    drop(fixture.open());
+    let database = fixture.database_path();
+    let before = std::fs::read(&database).unwrap();
+    let writer = Connection::open(&database).unwrap();
+
+    assert!(
+        LocalAuthorizationStore::inspect_existing(&fixture.installation_path, fixture.fingerprint)
+            .is_err()
+    );
+    drop(writer);
+    LocalAuthorizationStore::inspect_existing(&fixture.installation_path, fixture.fingerprint)
+        .unwrap();
+    assert_eq!(std::fs::read(database).unwrap(), before);
+}
+
+#[cfg(windows)]
+fn guarded_inspection_fixture(
+    mismatched: bool,
+) -> (
+    Fixture,
+    KonclaveLocalServiceTransport::LocalServiceInstallation,
+    LocalAuthorizationStore,
+) {
+    use KonclaveLocalAuthorizationStore::installation_fingerprint;
+    use KonclaveLocalServiceTransport::{
+        LocalServiceEndpoint, LocalServiceIdentitySource, LocalServiceInstallation,
+        LocalServiceProfileCustody,
+    };
+
+    let mut fixture = Fixture::new();
+    let installation = LocalServiceInstallation::new(
+        LocalServiceEndpoint::parse(r"\\.\pipe\konclave-preview-fixture").unwrap(),
+        fixture.installation_path.parent().unwrap().join("profiles"),
+        Ed25519PublicKey::from_bytes([44; 32]),
+        LocalServiceIdentitySource::Native,
+        LocalServiceProfileCustody::Native,
+        account_policy(1),
+        vec![issuer(1, 1)],
+    )
+    .unwrap();
+    if !mismatched {
+        fixture.fingerprint = installation_fingerprint(&installation).unwrap();
+    }
+    let store = LocalAuthorizationStore::bootstrap(
+        &fixture.installation_path,
+        fixture.fingerprint,
+        &account_policy(1),
+        &[issuer(1, 1)],
+        NOW,
+    )
+    .unwrap();
+    let mut record = Vec::new();
+    installation.write_to(&mut record).unwrap();
+    create_or_verify_owner_protected_file(&fixture.installation_path, &record).unwrap();
+    (fixture, installation, store)
+}
+
+#[cfg(windows)]
+#[test]
+fn inspection_guard_retains_binding_and_excludes_writers_until_drop() {
+    let (fixture, installation, store) = guarded_inspection_fixture(false);
+    assert!(LocalAuthorizationStore::inspect_existing_guarded(&fixture.installation_path).is_err());
+    drop(store);
+    let database = fixture.database_path();
+    let before_database = std::fs::read(&database).unwrap();
+    let before_installation = std::fs::read(&fixture.installation_path).unwrap();
+    let before_entries = std::fs::read_dir(database.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect::<std::collections::BTreeSet<_>>();
+    let guard =
+        LocalAuthorizationStore::inspect_existing_guarded(&fixture.installation_path).unwrap();
+    assert_eq!(guard.installation(), &installation);
+    assert_eq!(guard.fingerprint(), fixture.fingerprint);
+    assert!(
+        LocalAuthorizationStore::open(&fixture.installation_path, fixture.fingerprint, None)
+            .is_err()
+    );
+    assert!(
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&fixture.installation_path)
+            .is_err()
+    );
+    assert_eq!(std::fs::read(&database).unwrap(), before_database);
+    assert_eq!(
+        std::fs::read(&fixture.installation_path).unwrap(),
+        before_installation
+    );
+    let after_entries = std::fs::read_dir(database.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(after_entries, before_entries);
+    drop(guard);
+    assert!(
+        LocalAuthorizationStore::open(&fixture.installation_path, fixture.fingerprint, None)
+            .is_ok()
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn inspection_guard_excludes_containing_directory_rename() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+
+    let (fixture, _, store) = guarded_inspection_fixture(false);
+    drop(store);
+    let service_root = fixture.installation_path.parent().unwrap();
+    let renamed = fixture._root.path().join("renamed-service");
+    let open_directory_for_write = || {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(service_root)
+    };
+    drop(open_directory_for_write().unwrap());
+    let guard =
+        LocalAuthorizationStore::inspect_existing_guarded(&fixture.installation_path).unwrap();
+    assert!(open_directory_for_write().is_err());
+    assert!(std::fs::rename(service_root, &renamed).is_err());
+    drop(guard);
+    drop(open_directory_for_write().unwrap());
+    std::fs::rename(service_root, &renamed).unwrap();
+    assert!(renamed.join(LOCAL_SERVICE_INSTALLATION_FILE).exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn inspection_guard_rejects_an_installation_binding_mismatch() {
+    let (fixture, _, store) = guarded_inspection_fixture(true);
+    drop(store);
+    assert!(matches!(
+        LocalAuthorizationStore::inspect_existing_guarded(&fixture.installation_path),
+        Err(LocalAuthorizationStoreError::InstallationMismatch)
+    ));
+}
+
+#[cfg(windows)]
+#[test]
+fn inspection_guard_rejects_an_invalid_installation() {
+    let fixture = Fixture::new();
+    drop(fixture.open());
+    assert!(matches!(
+        LocalAuthorizationStore::inspect_existing_guarded(&fixture.installation_path),
+        Err(LocalAuthorizationStoreError::InvalidStorage)
+    ));
+}
+
+#[test]
+fn inspection_refuses_missing_state_and_sqlite_sidecars() {
+    let fixture = Fixture::new();
+    assert!(
+        LocalAuthorizationStore::inspect_existing(&fixture.installation_path, fixture.fingerprint)
+            .is_err()
+    );
+    assert!(!fixture.installation_path.exists());
+    assert!(!fixture.database_path().exists());
+
+    drop(fixture.open());
+    let database = fixture.database_path();
+    let before = std::fs::read(&database).unwrap();
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut path = database.as_os_str().to_os_string();
+        path.push(suffix);
+        let path = PathBuf::from(path);
+        std::fs::write(&path, b"unresolved").unwrap();
+        assert_eq!(
+            LocalAuthorizationStore::inspect_existing(
+                &fixture.installation_path,
+                fixture.fingerprint
+            ),
+            Err(LocalAuthorizationStoreError::InvalidStorage)
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"unresolved");
+        std::fs::remove_file(path).unwrap();
+    }
+    assert_eq!(std::fs::read(database).unwrap(), before);
+}
+
+#[test]
+fn inspection_refuses_wal_format_and_invalid_authorization_rows() {
+    let wal = Fixture::new();
+    drop(wal.open());
+    let connection = Connection::open(wal.database_path()).unwrap();
+    connection
+        .pragma_update(None, "journal_mode", "WAL")
+        .unwrap();
+    drop(connection);
+    for suffix in ["-wal", "-shm"] {
+        let mut path = wal.database_path().into_os_string();
+        path.push(suffix);
+        assert!(!PathBuf::from(path).exists());
+    }
+    let before = std::fs::read(wal.database_path()).unwrap();
+    assert_eq!(
+        LocalAuthorizationStore::inspect_existing(&wal.installation_path, wal.fingerprint),
+        Err(LocalAuthorizationStoreError::InvalidStorage)
+    );
+    assert_eq!(std::fs::read(wal.database_path()).unwrap(), before);
+
+    let invalid = Fixture::new();
+    drop(invalid.open());
+    let connection = Connection::open(invalid.database_path()).unwrap();
+    connection
+        .pragma_update(None, "ignore_check_constraints", "ON")
+        .unwrap();
+    connection
+        .execute("UPDATE authorization_issuer SET harness = 99", [])
+        .unwrap();
+    drop(connection);
+    let before = std::fs::read(invalid.database_path()).unwrap();
+    assert!(
+        LocalAuthorizationStore::inspect_existing(&invalid.installation_path, invalid.fingerprint)
+            .is_err()
+    );
+    assert_eq!(std::fs::read(invalid.database_path()).unwrap(), before);
+}
+
+#[test]
 fn unknown_schema_and_corrupt_bytes_are_rejected() {
     let unknown = Fixture::new();
     unknown.publish_installation();
@@ -551,6 +811,10 @@ fn unknown_schema_and_corrupt_bytes_are_rejected() {
         LocalAuthorizationStore::open(&corrupt.installation_path, corrupt.fingerprint, None,),
         Err(LocalAuthorizationStoreError::CorruptStorage)
     ));
+    assert_eq!(
+        LocalAuthorizationStore::inspect_existing(&corrupt.installation_path, corrupt.fingerprint),
+        Err(LocalAuthorizationStoreError::CorruptStorage)
+    );
 }
 
 #[test]
@@ -592,6 +856,16 @@ fn schema_v1_is_migrated_transactionally_without_losing_authorization_state() {
         )
         .unwrap();
     drop(connection);
+
+    let before_inspection = std::fs::read(fixture.database_path()).unwrap();
+    assert_eq!(
+        LocalAuthorizationStore::inspect_existing(&fixture.installation_path, fixture.fingerprint),
+        Err(LocalAuthorizationStoreError::UnsupportedSchema)
+    );
+    assert_eq!(
+        std::fs::read(fixture.database_path()).unwrap(),
+        before_inspection
+    );
 
     let migrated =
         LocalAuthorizationStore::open(&fixture.installation_path, fixture.fingerprint, None)

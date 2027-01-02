@@ -41,20 +41,25 @@ function Assert-LifecycleError {
 
 $v1 = New-TestVersion -Version '0.1.0' -DigestCharacter '1'
 $v2 = New-TestVersion -Version '0.2.0' -DigestCharacter '2'
+$v10 = New-TestVersion -Version '0.10.0' -DigestCharacter '3'
 $empty = New-InstallationState
 $installed = New-InstallationState -ActiveVersion '0.1.0' -Versions @($v1)
 $updated = New-InstallationState `
     -ActiveVersion '0.2.0' `
     -PreviousVersion '0.1.0' `
     -Versions @($v1, $v2)
+$olderActive = New-InstallationState `
+    -ActiveVersion '0.1.0' `
+    -PreviousVersion '0.2.0' `
+    -Versions @($v1, $v2)
 
 $cases = @(
     @{ Name = 'fresh install'; Action = 'Install'; State = $empty; Candidate = $v1; Kind = 'Install' },
     @{ Name = 'repeat install'; Action = 'Install'; State = $installed; Candidate = $v1; Kind = 'Verify' },
     @{ Name = 'new update'; Action = 'Update'; State = $installed; Candidate = $v2; Kind = 'Update' },
+    @{ Name = 'numeric forward update'; Action = 'Update'; State = $updated; Candidate = $v10; Kind = 'Update' },
     @{ Name = 'repeat update'; Action = 'Update'; State = $updated; Candidate = $v2; Kind = 'Verify' },
-    @{ Name = 'switch installed'; Action = 'Update'; State = $updated; Candidate = $v1; Kind = 'Switch' },
-    @{ Name = 'default rollback'; Action = 'Rollback'; State = $updated; Kind = 'Rollback'; Target = '0.1.0' },
+    @{ Name = 'switch forward to installed'; Action = 'Update'; State = $olderActive; Candidate = $v2; Kind = 'Switch' },
     @{ Name = 'installed status'; Action = 'Status'; State = $installed; Kind = 'Inspect'; Target = '0.1.0' },
     @{ Name = 'empty uninstall'; Action = 'Uninstall'; State = $empty; Kind = 'NoOp' },
     @{ Name = 'installed uninstall'; Action = 'Uninstall'; State = $installed; Kind = 'Uninstall'; Target = '0.1.0' }
@@ -97,6 +102,27 @@ Assert-LifecycleError {
 Assert-LifecycleError {
     Resolve-InstallationLifecycle -Action Rollback -State $installed
 } 'installer.rollback_unavailable'
+Assert-LifecycleError {
+    Resolve-InstallationLifecycle -Action Rollback -State $updated
+} 'installer.rollback_unqualified'
+Assert-LifecycleError {
+    Resolve-InstallationLifecycle -Action Rollback -State $updated -RollbackVersion '0.1.0'
+} 'installer.rollback_unqualified'
+Assert-LifecycleError {
+    Resolve-InstallationLifecycle -Action Update -State $updated -Candidate $v1
+} 'installer.downgrade_unqualified'
+Assert-LifecycleError {
+    $older = New-TestVersion -Version '0.0.9' -DigestCharacter '3'
+    Resolve-InstallationLifecycle -Action Update -State $updated -Candidate $older
+} 'installer.downgrade_unqualified'
+Assert-LifecycleError {
+    $equivalent = New-TestVersion -Version '0.02.0' -DigestCharacter '3'
+    Resolve-InstallationLifecycle -Action Update -State $updated -Candidate $equivalent
+} 'installer.downgrade_unqualified'
+Assert-LifecycleError {
+    $unorderable = New-TestVersion -Version '0.2.2147483648' -DigestCharacter '3'
+    Resolve-InstallationLifecycle -Action Update -State $updated -Candidate $unorderable
+} 'installer.version_order_unavailable'
 Assert-LifecycleError {
     $conflict = New-TestVersion -Version '0.1.0' -DigestCharacter '3'
     Resolve-InstallationLifecycle -Action Update -State $installed -Candidate $conflict
@@ -143,32 +169,6 @@ if (
 ) {
     throw 'Update transition did not retain the rollback version.'
 }
-$afterRollback = Complete-InstallationLifecycle `
-    -State $updated `
-    -Decision (Resolve-InstallationLifecycle -Action Rollback -State $updated)
-if (
-    [string]$afterRollback.activeVersion -cne '0.1.0' -or
-    [string]$afterRollback.previousVersion -cne '0.2.0'
-) {
-    throw 'Rollback transition did not swap active and previous versions.'
-}
-
-$recoveryCases = @(
-    @{ Phase = 'Prepared'; Previous = '0.1.0'; Expected = 'RemoveCandidate' },
-    @{ Phase = 'PreviousStopped'; Previous = '0.1.0'; Expected = 'RestorePrevious' },
-    @{ Phase = 'CandidateStarted'; Previous = $null; Expected = 'RemoveCandidate' },
-    @{ Phase = 'CandidateHealthy'; Previous = '0.1.0'; Expected = 'RestorePrevious' },
-    @{ Phase = 'Committed'; Previous = '0.1.0'; Expected = 'None' }
-)
-foreach ($case in $recoveryCases) {
-    $actual = Resolve-InstallationRecovery `
-        -Phase $case.Phase `
-        -PreviousVersion $case.Previous
-    if ($actual -cne $case.Expected) {
-        throw "Recovery case failed: $($case.Phase)"
-    }
-}
-
 $blocked = Resolve-AgentPluginActivation `
     -ServiceHealth Unhealthy `
     -LegacyExtensionPresent $true

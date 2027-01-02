@@ -24,4 +24,6 @@ pub use model::{
     MAX_SUSPENDED_PROFILES, MAX_TERMINAL_GRANT_RECORDS, MAX_USER_PRESENCE_CREDENTIAL_IDENTIFIERS,
     MutationEffect, UserPresenceCredentialRecord,
 };
+#[cfg(windows)]
+pub use store::GuardedAuthorizationInspection;
 pub use store::{LocalAuthorizationStore, authorization_store_path, installation_fingerprint};

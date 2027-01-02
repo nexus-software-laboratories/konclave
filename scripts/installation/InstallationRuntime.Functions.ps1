@@ -757,6 +757,46 @@ function Get-InstalledVersionRoot {
         return $root
     }
 
+function Assert-RecordedRuntimeRestartSafe {
+    param(
+        [Parameter(Mandatory)]
+        $Paths,
+
+        [Parameter(Mandatory)]
+        $State
+    )
+
+    Assert-InstallationState -State $State
+    $active = [Version]::new()
+    if (-not [Version]::TryParse([string]$State.activeVersion, [ref]$active)) {
+        throw 'installer.recovery_required'
+    }
+    $known = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($record in @($State.versions)) {
+        $version = [string]$record.version
+        [void]$known.Add($version)
+        if ($version -ceq [string]$State.activeVersion) {
+            continue
+        }
+        $order = [Version]::new()
+        if (
+            -not [Version]::TryParse($version, [ref]$order) -or
+            $order.CompareTo($active) -ge 0
+        ) {
+            throw 'installer.recovery_required'
+        }
+    }
+    foreach ($entry in @(Get-ChildItem -LiteralPath $Paths.versionsRoot -Force -ErrorAction Stop)) {
+        if (
+            -not $entry.PSIsContainer -or
+            ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            -not $known.Contains([string]$entry.Name)
+        ) {
+            throw 'installer.recovery_required'
+        }
+    }
+}
+
 function Get-ServiceManagerPath {
         param(
             [Parameter(Mandatory)]
@@ -1577,13 +1617,13 @@ function Enable-InstallerAgentPlugin {
         else {
             Get-InstalledVersionRoot -Paths $Paths -Record $previousRecord
         }
-        $candidateManagerInstalled = $false
+        $candidateActivationAttempted = $false
         try {
             if ($null -ne $previousRoot) {
                 & $ManagerInvoker 'Uninstall' $previousRoot $Paths.serviceConfigPath
             }
+            $candidateActivationAttempted = $true
             & $ManagerInvoker 'Install' $CandidateRoot $Paths.serviceConfigPath
-            $candidateManagerInstalled = $true
             & $HealthInvoker $CandidateRoot $Paths
             $nextState = Complete-InstallationLifecycle `
                 -State $State `
@@ -1595,23 +1635,31 @@ function Enable-InstallerAgentPlugin {
         catch {
             $operationError = $_
             try {
-                if ($candidateManagerInstalled) {
+                if ($candidateActivationAttempted) {
                     & $ManagerInvoker 'Uninstall' $CandidateRoot $Paths.serviceConfigPath
                 }
-                if ($null -ne $previousRoot) {
-                    & $ManagerInvoker 'Install' $previousRoot $Paths.serviceConfigPath
-                    & $HealthInvoker $previousRoot $Paths
-                }
-                if ($CandidateCreated) {
+                if (-not $candidateActivationAttempted -and $CandidateCreated) {
                     & $CandidateRemover $Paths ([string]$CandidateRecord.version)
                 }
             }
             catch {
-                throw "Runtime switch failed and recovery failed: $(
+                if ($candidateActivationAttempted) {
+                    throw "Runtime switch failed and candidate supervision could not be removed; the candidate may still be running. The previous runtime was not restarted. $(
+                        $operationError.Exception.Message
+                    )`nCleanup: $($_.Exception.Message)"
+                }
+                throw "Runtime switch failed before candidate activation and cleanup failed; source supervision may still be running. $(
                     $operationError.Exception.Message
-                )`nRecovery: $($_.Exception.Message)"
+                )`nCleanup: $($_.Exception.Message)"
             }
-            throw $operationError
+            if ($candidateActivationAttempted) {
+                throw "Runtime switch failed after candidate activation was attempted; the previous runtime was not restarted and the candidate was retained. Do not restart the previous runtime without verifying state compatibility. $(
+                    $operationError.Exception.Message
+                )"
+            }
+            throw "Runtime switch failed before candidate activation; source supervision may still be running. The previous runtime was not restarted. $(
+                $operationError.Exception.Message
+            )"
         }
     }
 

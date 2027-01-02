@@ -60,8 +60,8 @@ tag.
 The required `Installer lifecycle conformance` gate runs on hosted Linux, Windows,
 and macOS. It proves owner-only state publication, bounded ZIP and tar extraction,
 traversal rejection, host-target selection, legacy raw-extension backup, Windows
-owner-session task install/status/uninstall, and deterministic recovery from an
-unhealthy update without publishing new state.
+owner-session task install/status/uninstall, and failure handling that does not
+automatically restart the source after an unhealthy update.
 
 Gateway-container execution uses host-loopback networking only inside the acceptance
 harness so the owner-verified Unix local-service socket retains the host account's
@@ -74,13 +74,32 @@ boundary. Harness-facing artifact publication remains a separate adapter concern
 acceptance step fabricates an A2A task artifact that the packaged target did not
 publish.
 
-Because this is the first packaged prerelease, no earlier release exists for a
-cross-version schema migration. The job covers replacement-install mechanics by
-restarting a durable profile through a second clean extraction. It covers the
+The clean-install job does not test a cross-version schema migration: it restarts a
+durable profile through a second extraction of the same candidate. It covers the
 documented archive uninstall path by removing both installation roots while
 confirming the separate profile state remains. The focused UserPresence component
 gate separately constructs an exact authorization-store schema-1 database and proves
 its transactional schema-2 migration preserves live state.
+
+The dispatchable `Populated upgrade characterization` runs the source installer on
+hosted Windows with immutable release pairs v0.1.28 to v0.1.29, v0.1.28 to v0.1.35,
+and v0.1.34 to v0.1.35, using externally supplied profile wrapping keys. The fixture
+checks all 17 populated profile databases before and after each switch: the first two
+pairs move from schema 23 to 24, while the third remains on schema 24. It checks
+retained identities, an active grant's stored claims and issuance identity, a suspended-profile
+authorization boundary, conversation history, a pending local delivery notification,
+and an exact send retry without duplicate history. An installed client remains alive
+across the service switch, reconnects, and obtains the same device identity while
+its original active grant remains unchanged. A fourth scenario stops the installer
+after the v0.1.35 candidate serves populated profiles and performs message operations,
+but before installation state is published. It then checks that reinstalling the
+recorded source is refused, restarts the candidate, and verifies its exact retries.
+This is process-interruption characterization, not journaled recovery. These scenarios are
+not a supported-version matrix and do not prove safe rollback, native key-custody
+conversion, independent-start prevention, or power-loss durability. The three
+healthy scenarios passed in
+[this hosted run](https://github.com/nexus-software-laboratories/konclave/actions/runs/53209297463)
+at revision `aa4874602dbb4ab7fde0659779a2e6d59d1b111a`.
 
 ## Proprietary Copilot boundary
 

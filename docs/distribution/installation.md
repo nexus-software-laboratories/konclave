@@ -251,23 +251,39 @@ alone does not prove that delivery works.
 Installing the active version again verifies and repairs supervision idempotently.
 `Install` with another version fails explicitly and directs the operator to
 `Update`. A recorded version whose SHA-256 differs from the candidate is rejected.
-If start, health, or state publication fails, the candidate manager is removed, the
-previous version is restarted and rechecked, candidate files are removed, and the
-prior configuration remains active.
+If candidate activation is attempted and the update fails, the installer tries to
+remove candidate supervision, retains the candidate files, and does not restart
+the previous version. If stopping the previous supervision fails before activation,
+the installer does not restart it; the previous runtime may still be running. The
+recorded active version may therefore not reflect the running runtime.
+Preserve the installation and profile state; do not restart an older runtime
+without establishing compatibility with the current state. This exception handling
+does not provide journaled recovery or protect against an interrupted process or
+power loss.
 
-Rollback selects the recorded previous version by default, or one exact retained
-version:
+Before installing or updating a recorded installation, the installer returns
+`installer.recovery_required` if a newer recorded version, an unorderable recorded
+version, or an untracked version-directory entry exists and the requested action
+has not already failed validation. This conservative check can also refuse a
+harmless reinstall or update. It does not prevent independent runtime starts,
+older installers, concurrent operations, or a lost filesystem update, and its
+absence is not evidence that recovery is safe.
+
+The installer refuses `Rollback` and refuses an `Update` to a version no newer
+than the recorded active version. It also refuses an update when those versions
+cannot be ordered. The check is conservative: a higher version does not prove
+state compatibility, and the recorded active version may be stale after a failed
+or interrupted update. Do not use version ordering to select recovery after an
+uncertain activation.
 
 ```shell
-pwsh ./Install-Konclave.ps1 -Action Rollback
-pwsh ./Install-Konclave.ps1 -Action Rollback -RollbackVersion <version>
 pwsh ./Install-Konclave.ps1 -Action Status
 ```
 
 Immutable `v0.1.0` remains the first native rollback baseline and predates the
-installer files. The `v0.1.31` installer can still verify, extract, supervise, and
-retain that older client archive because its release manifest and provenance remain
-self-contained.
+installer files. The released `v0.1.31` installer could verify, extract,
+supervise, and retain that older client archive. That historical behavior is not
+evidence that a downgrade of populated state is safe.
 
 Plugin downgrade is explicit because `plugin update` does not downgrade. After the
 marketplace tree is restored from the matching prior immutable Release, run:

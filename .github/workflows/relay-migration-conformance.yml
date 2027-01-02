@@ -51,7 +51,7 @@ jobs:
                 $_ -match '^\.github/genesis-delivery\.json$' -or
                 $_ -match '^\.github/workflows/relay-migration-conformance\.yml$' -or
                 $_ -match '^apps/Konclave\.CommandLine/(?:Cargo\.toml|src/installation\.rs)$' -or
-                $_ -match '^apps/Konclave\.LocalDaemon/(?:Cargo\.toml|src/(?:bin/relay_migration|enrollment_persistence|lib|persistence|relay_migration|runtime)\.rs|src/persistence/relay_migration\.rs)$' -or
+                $_ -match '^apps/Konclave\.LocalDaemon/(?:Cargo\.toml|src/(?:bin/relay_migration|enrollment_persistence|lib|persistence|profile_inventory|relay_migration|runtime)\.rs|src/persistence/relay_migration\.rs)$' -or
                 $_ -match '^crates/Konclave\.ClientLibrary/' -or
                 $_ -match '^crates/Konclave\.SecretStorage/' -or
                 $_ -match '^crates/Konclave\.WindowsSecurity/' -or
@@ -101,6 +101,11 @@ jobs:
             --package KonclaveLocalDaemon \
             --lib \
             relay_migration::tests
+          cargo test \
+            --locked \
+            --package KonclaveLocalDaemon \
+            --lib \
+            profile_inventory::tests
           cargo test \
             --locked \
             --package KonclaveLocalDaemon \
@@ -176,7 +181,7 @@ jobs:
                 $_ -match '^\.github/genesis-delivery\.json$' -or
                 $_ -match '^\.github/workflows/relay-migration-conformance\.yml$' -or
                 $_ -match '^apps/Konclave\.CommandLine/(?:Cargo\.toml|src/installation\.rs)$' -or
-                $_ -match '^apps/Konclave\.LocalDaemon/(?:Cargo\.toml|src/(?:bin/relay_migration|enrollment_persistence|lib|persistence|relay_migration|runtime)\.rs|src/persistence/relay_migration\.rs)$' -or
+                $_ -match '^apps/Konclave\.LocalDaemon/(?:Cargo\.toml|src/(?:bin/relay_migration|enrollment_persistence|lib|persistence|profile_inventory|relay_migration|runtime)\.rs|src/persistence/relay_migration\.rs)$' -or
                 $_ -match '^crates/Konclave\.ClientLibrary/' -or
                 $_ -match '^crates/Konclave\.SecretStorage/' -or
                 $_ -match '^crates/Konclave\.WindowsSecurity/' -or
@@ -259,6 +264,14 @@ jobs:
             'relay_migration::tests'
           if ($LASTEXITCODE -ne 0) {
             throw 'Windows relay migration tests failed.'
+          }
+          cargo test `
+            --locked `
+            --package KonclaveLocalDaemon `
+            --lib `
+            'profile_inventory::tests'
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Windows profile inventory tests failed.'
           }
           cargo clippy `
             --locked `

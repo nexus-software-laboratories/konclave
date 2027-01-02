@@ -120,13 +120,17 @@ function Write-TestTarGzip {
 function Assert-RuntimeCheckFails {
     param(
         [scriptblock]$Action,
-        [string]$Scenario
+        [string]$Scenario,
+        [string]$Expected
     )
 
     try {
         & $Action
     }
     catch {
+        if ($Expected -and $_.Exception.Message -cne $Expected) {
+            throw "Installer runtime returned an unexpected failure for $Scenario."
+        }
         return
     }
     throw "Installer runtime accepted $Scenario."
@@ -266,6 +270,7 @@ try {
     ) {
         throw 'Protected ZIP installation failed.'
     }
+    Assert-RecordedRuntimeRestartSafe -Paths $paths -State $state
 
     $tarRecord = New-InstalledVersionRecord `
         -Version '0.2.0' `
@@ -292,61 +297,195 @@ try {
     ) {
         throw 'Protected tar.gz installation failed.'
     }
+    Assert-RuntimeCheckFails {
+        Assert-RecordedRuntimeRestartSafe -Paths $paths -State $state
+    } 'an untracked candidate while restarting the recorded runtime' 'installer.recovery_required'
+    $laterCandidate = New-InstalledVersionRecord `
+        -Version '0.3.0' `
+        -ArtifactSha256 ('7' * 64) `
+        -SourceCommit ('8' * 40) `
+        -Target 'x86_64-unknown-linux-gnu' `
+        -RootDirectory 'konclave-client-0.3.0-x86_64-unknown-linux-gnu'
+    $installerSource = Get-Content -LiteralPath (
+        Join-Path $PSScriptRoot 'Install-Konclave.ps1'
+    ) -Raw
+    $runtimeImport = ". (Join-Path `$PSScriptRoot 'InstallationRuntime.Functions.ps1')"
+    if (-not $installerSource.Contains($runtimeImport)) {
+        throw 'Installer runtime import is unavailable.'
+    }
+    $testOverrides = @'
+function Get-InstallationPaths { param($DataRoot) return $paths }
+function Initialize-InstallationPaths { param($Paths) }
+function Read-InstallationState { param($Path) return $state }
+function Get-ReleaseInstallationCandidate { param($ReleaseDirectory) return @{ record = $laterCandidate } }
+function Install-ReleaseCandidateFiles { param($Paths, $Candidate) throw 'candidate_install_reached' }
+'@
+    $testInstaller = [scriptblock]::Create($installerSource.Replace($runtimeImport, $testOverrides))
+    Assert-RuntimeCheckFails {
+        & $testInstaller -Action Update -DataRoot $root -ReleaseDirectory 'fixture'
+    } 'an update while a different candidate remains untracked' 'installer.recovery_required'
+    $bothVersions = New-InstallationState `
+        -ActiveVersion '0.1.0' `
+        -Versions @($record, $tarRecord)
+    Assert-RuntimeCheckFails {
+        Assert-RecordedRuntimeRestartSafe -Paths $paths -State $bothVersions
+    } 'a newer recorded candidate while restarting the recorded runtime' 'installer.recovery_required'
+    $savedState = $state
+    try {
+        $state = $bothVersions
+        Assert-RuntimeCheckFails {
+            & $testInstaller -Action Update -DataRoot $root -ReleaseDirectory 'fixture'
+        } 'an update while a newer recorded candidate exists' 'installer.recovery_required'
+        $state = New-InstallationState
+        Assert-RuntimeCheckFails {
+            & $testInstaller -Action Install -DataRoot $root -ReleaseDirectory 'fixture'
+        } 'the fresh-install candidate boundary' 'candidate_install_reached'
+    }
+    finally {
+        $state = $savedState
+    }
+    $afterUpdate = New-InstallationState `
+        -ActiveVersion '0.2.0' `
+        -PreviousVersion '0.1.0' `
+        -Versions @($record, $tarRecord)
+    Assert-RecordedRuntimeRestartSafe -Paths $paths -State $afterUpdate
+    $unorderableRecord = New-InstalledVersionRecord `
+        -Version '0.2.2147483648' `
+        -ArtifactSha256 ('5' * 64) `
+        -SourceCommit ('6' * 40) `
+        -Target 'x86_64-unknown-linux-gnu' `
+        -RootDirectory 'konclave-client-0.2.2147483648-x86_64-unknown-linux-gnu'
+    $unorderableState = New-InstallationState `
+        -ActiveVersion '0.1.0' `
+        -Versions @($record, $unorderableRecord)
+    Assert-RuntimeCheckFails {
+        Assert-RecordedRuntimeRestartSafe -Paths $paths -State $unorderableState
+    } 'an unorderable recorded version while restarting the runtime' 'installer.recovery_required'
 
     $events = [Collections.Generic.List[string]]::new()
-    $managerInvoker = {
-        param($Action, $InstallRoot, $ConfigPath)
-        $events.Add("$Action|$InstallRoot")
-    }.GetNewClosure()
-    $healthInvoker = {
-        param($InstallRoot, $InstallationPaths)
-        $events.Add("Health|$InstallRoot")
-        if ($InstallRoot -ceq [string]$tarInstall.root) {
-            throw 'synthetic candidate health failure'
-        }
-    }.GetNewClosure()
-    $stateWriter = {
-        param($StatePath, $NextState)
-        throw 'failed update must not publish state'
-    }
-    $candidateRemover = {
-        param($InstallationPaths, $Version)
-        $events.Add("Remove|$Version")
-    }.GetNewClosure()
     $updateDecision = Resolve-InstallationLifecycle `
         -Action Update `
         -State $state `
         -Candidate $tarRecord
-    Assert-RuntimeCheckFails {
-        Invoke-TransactionalRuntimeSwitch `
-            -Paths $paths `
-            -State $state `
-            -Decision $updateDecision `
-            -CandidateRecord $tarRecord `
-            -CandidateRoot $tarInstall.root `
-            -CandidateCreated $true `
-            -ManagerInvoker $managerInvoker `
-            -HealthInvoker $healthInvoker `
-            -StateWriter $stateWriter `
-            -CandidateRemover $candidateRemover
-    } 'an unhealthy update'
-    $expectedEvents = [string[]]@(
-        "Uninstall|$($zipInstall.root)",
-        "Install|$($tarInstall.root)",
-        "Health|$($tarInstall.root)",
-        "Uninstall|$($tarInstall.root)",
-        "Install|$($zipInstall.root)",
-        "Health|$($zipInstall.root)",
-        'Remove|0.2.0'
+    $switchCases = @(
+        @{
+            name = 'candidate health'
+            failedManagerEvent = ''
+            candidateHealthFails = $true
+            errors = @('synthetic candidate health failure')
+            events = @(
+                "Uninstall|$($zipInstall.root)", "Install|$($tarInstall.root)",
+                "Health|$($tarInstall.root)", "Uninstall|$($tarInstall.root)"
+            )
+        },
+        @{
+            name = 'partial candidate installation'
+            failedManagerEvent = "Install|$($tarInstall.root)"
+            candidateHealthFails = $false
+            errors = @('synthetic manager failure')
+            events = @(
+                "Uninstall|$($zipInstall.root)", "Install|$($tarInstall.root)",
+                "Uninstall|$($tarInstall.root)"
+            )
+        },
+        @{
+            name = 'state publication'
+            failedManagerEvent = ''
+            candidateHealthFails = $false
+            errors = @('synthetic state publication failure')
+            events = @(
+                "Uninstall|$($zipInstall.root)", "Install|$($tarInstall.root)",
+                "Health|$($tarInstall.root)", "Uninstall|$($tarInstall.root)"
+            )
+        },
+        @{
+            name = 'previous runtime stop'
+            failedManagerEvent = "Uninstall|$($zipInstall.root)"
+            candidateHealthFails = $false
+            errors = @('synthetic manager failure', 'source supervision may still be running')
+            events = @(
+                "Uninstall|$($zipInstall.root)", 'Remove|0.2.0'
+            )
+        },
+        @{
+            name = 'previous stop and candidate cleanup'
+            failedManagerEvent = "Uninstall|$($zipInstall.root)"
+            candidateHealthFails = $false
+            errors = @(
+                'synthetic manager failure', 'synthetic candidate cleanup failure',
+                'source supervision may still be running'
+            )
+            events = @(
+                "Uninstall|$($zipInstall.root)", 'Remove|0.2.0'
+            )
+        },
+        @{
+            name = 'candidate stop'
+            failedManagerEvent = "Uninstall|$($tarInstall.root)"
+            candidateHealthFails = $true
+            errors = @(
+                'synthetic candidate health failure', 'synthetic manager failure',
+                'candidate may still be running'
+            )
+            events = @(
+                "Uninstall|$($zipInstall.root)", "Install|$($tarInstall.root)",
+                "Health|$($tarInstall.root)", "Uninstall|$($tarInstall.root)"
+            )
+        }
     )
-    if (
-        @(Compare-Object `
-            ([string[]]$events) `
-            $expectedEvents `
-            -CaseSensitive `
-            -SyncWindow 0).Count -gt 0
-    ) {
-        throw 'Failed update did not restore the previous runnable version.'
+    foreach ($case in $switchCases) {
+        $events.Clear()
+        $managerInvoker = {
+            param($Action, $InstallRoot, $ConfigPath)
+            $event = "$Action|$InstallRoot"
+            $events.Add($event)
+            if ($event -ceq [string]$case.failedManagerEvent) {
+                throw 'synthetic manager failure'
+            }
+        }.GetNewClosure()
+        $healthInvoker = {
+            param($InstallRoot, $InstallationPaths)
+            $events.Add("Health|$InstallRoot")
+            if ($case.candidateHealthFails -and $InstallRoot -ceq [string]$tarInstall.root) {
+                throw 'synthetic candidate health failure'
+            }
+        }.GetNewClosure()
+        $stateWriter = {
+            param($StatePath, $NextState)
+            throw 'synthetic state publication failure'
+        }
+        $candidateRemover = {
+            param($InstallationPaths, $Version)
+            $events.Add("Remove|$Version")
+            if ($case.name -ceq 'previous stop and candidate cleanup') {
+                throw 'synthetic candidate cleanup failure'
+            }
+        }.GetNewClosure()
+        $reportedFailure = ''
+        try {
+            Invoke-TransactionalRuntimeSwitch `
+                -Paths $paths `
+                -State $state `
+                -Decision $updateDecision `
+                -CandidateRecord $tarRecord `
+                -CandidateRoot $tarInstall.root `
+                -CandidateCreated $true `
+                -ManagerInvoker $managerInvoker `
+                -HealthInvoker $healthInvoker `
+                -StateWriter $stateWriter `
+                -CandidateRemover $candidateRemover
+        }
+        catch {
+            $reportedFailure = $_.Exception.Message
+        }
+        foreach ($expectedError in $case.errors) {
+            if (-not $reportedFailure.Contains($expectedError)) {
+                throw "Switch case '$($case.name)' did not report '$expectedError'."
+            }
+        }
+        if (@(Compare-Object ([string[]]$events) ([string[]]$case.events) -CaseSensitive -SyncWindow 0).Count -gt 0) {
+            throw "Switch case '$($case.name)' produced unexpected manager actions."
+        }
     }
 
     $legacyRoot = Join-Path $root 'initialization-legacy'

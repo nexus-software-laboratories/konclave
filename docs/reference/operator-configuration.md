@@ -36,7 +36,7 @@ table, owns exact asset names and availability.
 | `ExternalSource` | Explicit Unix headless enrollment source; not a plaintext environment credential. |
 | `ServiceIdentityFile`, `ProfileKeyDirectory` | Explicit headless custody inputs; retain independently of versioned binaries. |
 | `AllowNoRecovery` | Explicit acknowledgment for a no-recovery setup, not an authorization bypass. |
-| `RollbackVersion` | Exact retained version; rollback otherwise selects the recorded previous version. |
+| `RollbackVersion` | Selects a retained version; rollback is currently refused until compatibility is qualified. |
 | `RemoveState`, `ConfirmStateRemoval` | Both required for permanent state deletion. Ordinary uninstall preserves durable state. |
 
 Normal marketplace setup uses `PrepareMarketplace`; `ActivatePlugin` is an explicit
@@ -45,11 +45,15 @@ Installer update/rollback does not silently mutate plugin caches. Hook approval 
 a Copilot restart remain separate host steps. A degraded plugin exposes fail-closed
 repair rather than pretending native tools are healthy.
 
-`Install` repairs the active version idempotently; another version requires
-`Update`. A different digest for an already recorded version is rejected. Candidate
-health/start/publication failure rolls back to and rechecks the previous version.
-Uninstall removes owned supervision/runtime metadata but retains profiles, service
-identity, and durable authority unless both destructive flags are present.
+`Install` repairs the active version when no uncertain version is detected;
+another version requires `Update`. A different digest for an already recorded
+version is rejected. The installer refuses unqualified rollback and an update no
+newer than the recorded active version. An update failure does not automatically
+restart the previous runtime; see the
+[installation guide](../distribution/installation.md#update-rollback-status-and-uninstall)
+for the limits of that exception handling. Uninstall removes owned supervision/runtime
+metadata but retains profiles, service identity, and durable authority unless both
+destructive flags are present.
 
 ### Initialization fields and lifecycle
 

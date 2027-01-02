@@ -29,6 +29,9 @@
     "Response continuation conformance",
     "Request-service conformance",
     "Installer lifecycle conformance",
+    "Upgrade migration / Upgrade migration conformance",
+    "Upgrade migration / Upgrade journal (windows-latest)",
+    "Upgrade migration / Upgrade journal (macos-15)",
     "Marketplace conformance",
     "Pairing rendezvous conformance",
     "Relay migration conformance",
@@ -103,6 +106,7 @@
         "request-service-conformance",
         "resolve-installer-scope",
         "installer-lifecycle-conformance",
+        "upgrade-migration-conformance",
         "marketplace-conformance",
         "marketplace-materialization",
         "marketplace-client-lifecycle",
@@ -126,11 +130,33 @@
       ],
       "jobs": [
         "native-storage-platform",
-        "relay-migration-windows-conformance"
+        "relay-migration-windows-conformance",
+        "upgrade-journal-platform"
+      ]
+    },
+    {
+      "id": "macos-15-hosted",
+      "source": "github-hosted",
+      "labels": [
+        "macos-15"
+      ],
+      "jobs": [
+        "upgrade-journal-platform"
       ]
     }
   ],
   "componentWorkflows": [
+    {
+      "source": "project",
+      "path": ".github/workflows/upgrade-migration-conformance.yml",
+      "roles": ["merge-gate"],
+      "draftBehavior": "full",
+      "requiredChecks": [
+        "Upgrade migration / Upgrade migration conformance",
+        "Upgrade migration / Upgrade journal (windows-latest)",
+        "Upgrade migration / Upgrade journal (macos-15)"
+      ]
+    },
     {
       "source": "project",
       "path": ".github/workflows/documentation-reference.yml",

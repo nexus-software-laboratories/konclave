@@ -24,6 +24,7 @@ pub use data_protection::{
 pub use windows::{
     WindowsAccountVerifier, WindowsSecurityError, create_or_verify_owner_restricted_file,
     create_owner_restricted_named_pipe, ensure_owner_restricted_directory,
-    open_or_create_owner_restricted_file, open_owner_restricted_file,
+    open_or_create_owner_restricted_file, open_owner_restricted_directory_excluding_rename,
+    open_owner_restricted_file, open_owner_restricted_file_excluding_writers,
     replace_owner_restricted_file,
 };

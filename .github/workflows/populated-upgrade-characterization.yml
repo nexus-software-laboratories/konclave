@@ -1,0 +1,79 @@
+name: Populated upgrade characterization
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  populated-upgrade:
+    name: Populated ${{ matrix.scenario }} (${{ matrix.baseline }} to ${{ matrix.candidate }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - baseline: v0.1.28
+            candidate: v0.1.29
+            baseline_schema: 23
+            candidate_schema: 24
+            scenario: upgrade
+            interrupt: false
+          - baseline: v0.1.28
+            candidate: v0.1.35
+            baseline_schema: 23
+            candidate_schema: 24
+            scenario: upgrade
+            interrupt: false
+          - baseline: v0.1.34
+            candidate: v0.1.35
+            baseline_schema: 24
+            candidate_schema: 24
+            scenario: upgrade
+            interrupt: false
+          - baseline: v0.1.28
+            candidate: v0.1.35
+            baseline_schema: 23
+            candidate_schema: 24
+            scenario: interruption
+            interrupt: true
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Resolve pinned Node version
+        id: toolchains
+        shell: pwsh
+        run: |
+          $release = Get-Content distribution/release-artifacts.json -Raw |
+            ConvertFrom-Json -Depth 100
+          "node=$($release.release.toolchains.node)" >>$env:GITHUB_OUTPUT
+      - uses: ./.github/actions/setup-node
+        with:
+          node-version: ${{ steps.toolchains.outputs.node }}
+          npm-cache-scope: populated-upgrade-characterization
+          npm-cache-dependency-hash: ${{ hashFiles('extensions/Konclave.HostExtension/package-lock.json') }}
+      - name: Exercise populated upgrade across a schema boundary
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASELINE_TAG: ${{ matrix.baseline }}
+          CANDIDATE_TAG: ${{ matrix.candidate }}
+          BASELINE_SCHEMA: ${{ matrix.baseline_schema }}
+          CANDIDATE_SCHEMA: ${{ matrix.candidate_schema }}
+          INTERRUPT_AFTER_HEALTH: ${{ matrix.interrupt }}
+        run: |
+          $arguments = @{
+            PopulatedUpgradeOnly = $true
+            BaselineTag = $env:BASELINE_TAG
+            CandidateTag = $env:CANDIDATE_TAG
+            BaselineProfileSchema = [int]$env:BASELINE_SCHEMA
+            CandidateProfileSchema = [int]$env:CANDIDATE_SCHEMA
+          }
+          if ($env:INTERRUPT_AFTER_HEALTH -ceq 'true') {
+            $arguments.InterruptAfterHealth = $true
+          }
+          ./scripts/installation/Test-NativeInstallerLifecycle.ps1 @arguments
