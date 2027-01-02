@@ -668,14 +668,27 @@ fn inspection_guard_retains_binding_and_excludes_writers_until_drop() {
 #[cfg(windows)]
 #[test]
 fn inspection_guard_excludes_containing_directory_rename() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+
     let (fixture, _, store) = guarded_inspection_fixture(false);
     drop(store);
     let service_root = fixture.installation_path.parent().unwrap();
     let renamed = fixture._root.path().join("renamed-service");
+    let open_directory_for_write = || {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(service_root)
+    };
+    drop(open_directory_for_write().unwrap());
     let guard =
         LocalAuthorizationStore::inspect_existing_guarded(&fixture.installation_path).unwrap();
+    assert!(open_directory_for_write().is_err());
     assert!(std::fs::rename(service_root, &renamed).is_err());
     drop(guard);
+    drop(open_directory_for_write().unwrap());
     std::fs::rename(service_root, &renamed).unwrap();
     assert!(renamed.join(LOCAL_SERVICE_INSTALLATION_FILE).exists());
 }
