@@ -16,11 +16,13 @@ use KonclaveLocalServiceTransport::{
     SESSION_GRANT_ID_LENGTH, ServiceProfileId, SessionCapabilities, SessionGrant,
     SessionGrantClaims, SessionGrantId,
 };
-#[cfg(windows)]
-use KonclaveSecretStorage::open_owner_protected_file_excluding_writers;
 use KonclaveSecretStorage::{
     SecretStorageError, ensure_owner_protected_directory, open_or_create_owner_protected_file,
     open_owner_protected_file,
+};
+#[cfg(windows)]
+use KonclaveSecretStorage::{
+    open_owner_protected_directory_excluding_rename, open_owner_protected_file_excluding_writers,
 };
 use KonclaveUserPresence::{MAX_NATIVE_WEBAUTHN_DOCUMENT_BYTES, UserPresenceCredentialDigest};
 use rusqlite::config::DbConfig;
@@ -57,13 +59,15 @@ const _: () = assert!(SessionCapabilities::ALL.bits() == 15);
 
 /// A validated installation and authorization store held against Windows writers.
 ///
-/// The handles exclude write and delete opens on the exact files until this value is
-/// dropped. They do not protect parent-directory replacement, writable mappings that
-/// already exist, other files, or later changes after the guard is dropped.
+/// The handles exclude write and delete opens on the exact files and rename or
+/// deletion of their containing directory until this value is dropped. They do
+/// not protect replacement of higher ancestors, existing writable mappings, other
+/// files, or changes after the guard is dropped.
 #[cfg(windows)]
 pub struct GuardedAuthorizationInspection {
     installation: KonclaveLocalServiceTransport::LocalServiceInstallation,
     fingerprint: InstallationFingerprint,
+    _directory_guard: File,
     _installation_guard: File,
     _database_guard: File,
 }
@@ -353,11 +357,11 @@ pub struct LocalAuthorizationStore {
 
 impl LocalAuthorizationStore {
     /// Inspects an existing installation and authorization store while retaining
-    /// Windows writer-exclusion handles on both files.
+    /// Windows writer-exclusion handles on both files and a directory handle.
     ///
-    /// The caller must protect the containing directories and coordinate all other
-    /// affected state. The guard does not establish profile or target compatibility.
-    /// The inspection does not create files or modify their contents.
+    /// The caller must protect higher ancestors and coordinate all other affected
+    /// state. The guard does not establish profile or target compatibility. The
+    /// inspection does not create files or modify their contents.
     ///
     /// # Errors
     ///
@@ -368,6 +372,11 @@ impl LocalAuthorizationStore {
         installation_record_path: impl AsRef<Path>,
     ) -> Result<GuardedAuthorizationInspection, LocalAuthorizationStoreError> {
         let installation_record_path = installation_record_path.as_ref();
+        let directory = installation_record_path
+            .parent()
+            .ok_or(LocalAuthorizationStoreError::InvalidStorage)?;
+        let directory_guard = open_owner_protected_directory_excluding_rename(directory)
+            .map_err(map_owner_protection_error)?;
         let mut installation_guard =
             open_owner_protected_file_excluding_writers(installation_record_path)
                 .map_err(map_owner_protection_error)?;
@@ -383,6 +392,7 @@ impl LocalAuthorizationStore {
         Ok(GuardedAuthorizationInspection {
             installation,
             fingerprint,
+            _directory_guard: directory_guard,
             _installation_guard: installation_guard,
             _database_guard: database_guard,
         })

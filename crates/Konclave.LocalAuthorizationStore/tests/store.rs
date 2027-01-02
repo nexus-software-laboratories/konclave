@@ -667,6 +667,21 @@ fn inspection_guard_retains_binding_and_excludes_writers_until_drop() {
 
 #[cfg(windows)]
 #[test]
+fn inspection_guard_excludes_containing_directory_rename() {
+    let (fixture, _, store) = guarded_inspection_fixture(false);
+    drop(store);
+    let service_root = fixture.installation_path.parent().unwrap();
+    let renamed = fixture._root.path().join("renamed-service");
+    let guard =
+        LocalAuthorizationStore::inspect_existing_guarded(&fixture.installation_path).unwrap();
+    assert!(std::fs::rename(service_root, &renamed).is_err());
+    drop(guard);
+    std::fs::rename(service_root, &renamed).unwrap();
+    assert!(renamed.join(LOCAL_SERVICE_INSTALLATION_FILE).exists());
+}
+
+#[cfg(windows)]
+#[test]
 fn inspection_guard_rejects_an_installation_binding_mismatch() {
     let (fixture, _, store) = guarded_inspection_fixture(true);
     drop(store);
