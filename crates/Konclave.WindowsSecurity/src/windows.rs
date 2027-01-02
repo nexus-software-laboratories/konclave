@@ -999,4 +999,20 @@ mod tests {
         assert!(std::fs::OpenOptions::new().write(true).open(&path).is_ok());
         assert_eq!(std::fs::read(&path).unwrap(), b"unchanged");
     }
+
+    #[test]
+    fn owner_restricted_read_guard_accepts_inherited_profile_acl() {
+        let root = tempfile::tempdir().unwrap();
+        let profiles = root.path().join("profiles");
+        ensure_owner_restricted_directory(&profiles).unwrap();
+        let profile = profiles.join("profile");
+        std::fs::create_dir(&profile).unwrap();
+        let path = profile.join("profile.lock");
+        std::fs::write(&path, b"").unwrap();
+
+        let guard = open_owner_restricted_file_excluding_writers(&path).unwrap();
+        assert!(std::fs::OpenOptions::new().write(true).open(&path).is_err());
+        drop(guard);
+        assert!(std::fs::OpenOptions::new().write(true).open(&path).is_ok());
+    }
 }
