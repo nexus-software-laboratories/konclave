@@ -62,7 +62,7 @@ jobs:
       - name: Verify Windows read guard
         if: steps.scope.outputs.run == 'true' && matrix.os == 'windows-latest'
         shell: bash
-        run: cargo test --locked --package KonclaveWindowsSecurity owner_restricted_read_guard_excludes_existing_and_new_writers
+        run: cargo test --locked --package KonclaveWindowsSecurity owner_restricted_read_guard_
       - name: Verify sealed storage foundation
         if: steps.scope.outputs.run == 'true'
         shell: bash
