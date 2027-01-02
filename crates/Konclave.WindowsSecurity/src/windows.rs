@@ -895,7 +895,7 @@ fn verify_owner_only_handle_with_inheritance(
     let allowed = unsafe { &*ace.cast::<ACCESS_ALLOWED_ACE>() };
     let ace_flags = u32::from(allowed.Header.AceFlags);
     let ace_flags = if allow_inherited {
-        ace_flags & !u32::from(INHERITED_ACE)
+        ace_flags & !INHERITED_ACE
     } else {
         ace_flags
     };
