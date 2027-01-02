@@ -128,7 +128,8 @@ mod tests {
     #[test]
     fn windows_read_guard_excludes_real_profile_owners() {
         use KonclaveSecretStorage::{
-            ensure_owner_protected_directory, open_owner_protected_file_excluding_writers,
+            ensure_owner_protected_directory, open_or_create_owner_protected_file,
+            open_owner_protected_file_excluding_writers,
         };
 
         use crate::persistence::LockedProfile;
@@ -137,10 +138,12 @@ mod tests {
         let root = temporary.path().join("profiles");
         ensure_owner_protected_directory(&root).unwrap();
         let profile = ProfileId::parse("profile").unwrap();
-        let locked = LockedProfile::acquire(&root, profile.clone()).unwrap();
         let directory = root.join(profile.as_str());
         let lock_path = directory.join("profile.lock");
         let database = directory.join("profile.sqlite");
+        ensure_owner_protected_directory(&directory).unwrap();
+        drop(open_or_create_owner_protected_file(&lock_path).unwrap());
+        let locked = LockedProfile::acquire(&root, profile.clone()).unwrap();
         std::fs::write(&database, b"unchanged").unwrap();
 
         assert!(open_owner_protected_file_excluding_writers(&lock_path).is_err());

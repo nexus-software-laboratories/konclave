@@ -348,24 +348,14 @@ fn open_owner_restricted_file_with_sharing(
     share: u32,
     allow_inherited: bool,
 ) -> io::Result<File> {
-    let parent_check = verify_owner_restricted_directory_path_with_inheritance(
+    verify_owner_restricted_directory_path_with_inheritance(
         path.parent()
             .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?,
         allow_inherited,
-    );
-    #[cfg(test)]
-    if parent_check.is_err() {
-        eprintln!("[DEBUG-acl] parent verification failed");
-    }
-    parent_check?;
+    )?;
     let identity = current_process_identity().map_err(security_io_error)?;
     let handle = open_path_handle_with_sharing(path, GENERIC_READ, false, share)?;
-    let file_check = verify_file_handle(&handle);
-    #[cfg(test)]
-    if file_check.is_err() {
-        eprintln!("[DEBUG-acl] file metadata verification failed");
-    }
-    file_check?;
+    verify_file_handle(&handle)?;
     verify_owner_only_handle_with_inheritance(
         handle.as_raw_handle().cast::<c_void>(),
         &identity.sid,
@@ -870,15 +860,11 @@ fn verify_owner_only_handle_with_inheritance(
     }
     let _descriptor = OwnedSecurityDescriptor(descriptor);
     if owner.is_null() || dacl.is_null() {
-        #[cfg(test)]
-        eprintln!("[DEBUG-acl] missing owner or DACL");
         return Err(io::Error::from(io::ErrorKind::PermissionDenied));
     }
     // SAFETY: `owner` points inside the live descriptor returned by `GetSecurityInfo`
     // and `expected` is a validated SID.
     if unsafe { EqualSid(owner, expected.as_ptr()) } == 0 {
-        #[cfg(test)]
-        eprintln!("[DEBUG-acl] owner differs from current account");
         return Err(io::Error::from(io::ErrorKind::PermissionDenied));
     }
 
@@ -896,11 +882,6 @@ fn verify_owner_only_handle_with_inheritance(
     } == 0
         || information.AceCount != 1
     {
-        #[cfg(test)]
-        eprintln!(
-            "[DEBUG-acl] ACL information unavailable or ACE count differs: {}",
-            information.AceCount
-        );
         return Err(io::Error::from(io::ErrorKind::PermissionDenied));
     }
 
@@ -908,8 +889,6 @@ fn verify_owner_only_handle_with_inheritance(
     // SAFETY: the ACL reports exactly one ACE, index zero is in range, and `ace`
     // points to writable storage for the borrowed ACE pointer.
     if unsafe { GetAce(dacl, 0, &mut ace) } == 0 || ace.is_null() {
-        #[cfg(test)]
-        eprintln!("[DEBUG-acl] ACE unavailable");
         return Err(io::Error::from(io::ErrorKind::PermissionDenied));
     }
     // SAFETY: `ace` points to the first complete ACE in the live ACL.
@@ -923,11 +902,6 @@ fn verify_owner_only_handle_with_inheritance(
     if u32::from(allowed.Header.AceType) != ACCESS_ALLOWED_ACE_TYPE
         || ace_flags != expected_ace_flags
     {
-        #[cfg(test)]
-        eprintln!(
-            "[DEBUG-acl] ACE type or flags differ: type={} flags={} expected={}",
-            allowed.Header.AceType, ace_flags, expected_ace_flags
-        );
         return Err(io::Error::from(io::ErrorKind::PermissionDenied));
     }
     let ace_sid = std::ptr::addr_of!(allowed.SidStart)
@@ -936,8 +910,6 @@ fn verify_owner_only_handle_with_inheritance(
     // SAFETY: `SidStart` begins the variable-length SID contained in this complete
     // access-allowed ACE, and `expected` is a validated SID.
     if unsafe { EqualSid(ace_sid, expected.as_ptr()) } == 0 {
-        #[cfg(test)]
-        eprintln!("[DEBUG-acl] ACE principal differs from current account");
         return Err(io::Error::from(io::ErrorKind::PermissionDenied));
     }
     Ok(())
@@ -950,14 +922,18 @@ fn security_io_error(_error: WindowsSecurityError) -> io::Error {
 #[cfg(test)]
 mod tests {
     use std::ffi::c_void;
-    use std::os::windows::io::AsRawHandle as _;
+    use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
+    use std::ptr::null_mut;
 
     use super::{
-        WindowsAccountVerifier, create_or_verify_owner_restricted_file,
-        create_owner_restricted_named_pipe, ensure_owner_restricted_directory,
+        CONTAINER_INHERIT_ACE, CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL,
+        FILE_SHARE_READ, FILE_SHARE_WRITE, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
+        OBJECT_INHERIT_ACE, OwnedSecurityDescriptor, WindowsAccountVerifier,
+        create_or_verify_owner_restricted_file, create_owner_restricted_named_pipe,
+        current_process_identity, ensure_owner_restricted_directory,
         open_or_create_owner_restricted_file, open_owner_restricted_file,
-        open_owner_restricted_file_excluding_writers, replace_owner_restricted_file,
-        verify_owner_only_handle,
+        open_owner_restricted_file_excluding_writers, open_path_handle,
+        replace_owner_restricted_file, security_attributes, verify_owner_only_handle, wide_path,
     };
 
     fn endpoint(name: &str) -> String {
@@ -1065,21 +1041,50 @@ mod tests {
 
     #[test]
     fn owner_restricted_read_guard_accepts_inherited_profile_acl() {
-        for _ in 0..100 {
-            check_inherited_profile_acl();
-        }
-    }
-
-    fn check_inherited_profile_acl() {
         let root = tempfile::tempdir().unwrap();
         let profiles = root.path().join("profiles");
         ensure_owner_restricted_directory(&profiles).unwrap();
         let profile = profiles.join("profile");
-        std::fs::create_dir(&profile).unwrap();
         let path = profile.join("profile.lock");
-        std::fs::write(&path, b"").unwrap();
+        let identity = current_process_identity().unwrap();
+        let sid = identity.sid.to_string().unwrap();
+        let descriptor = OwnedSecurityDescriptor::from_sddl(&format!("O:{sid}")).unwrap();
+        let attributes = security_attributes(&descriptor).unwrap();
+        let profile_name = wide_path(&profile).unwrap();
+        // SAFETY: the name and owner descriptor remain live through the call.
+        assert_ne!(
+            unsafe { CreateDirectoryW(profile_name.as_ptr(), &attributes) },
+            0
+        );
+        let file_name = wide_path(&path).unwrap();
+        // SAFETY: the name and owner descriptor remain live through the call.
+        let raw = unsafe {
+            CreateFileW(
+                file_name.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                &attributes,
+                CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL,
+                null_mut(),
+            )
+        };
+        assert_ne!(raw, INVALID_HANDLE_VALUE);
+        // SAFETY: the successful call returned a new, exclusively owned handle.
+        drop(unsafe { OwnedHandle::from_raw_handle(raw) });
 
         let guard = open_owner_restricted_file_excluding_writers(&path).unwrap();
+        let directory = open_path_handle(&profile, GENERIC_READ, true).unwrap();
+        assert!(
+            verify_owner_only_handle(
+                directory.as_raw_handle().cast(),
+                &identity.sid,
+                OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
+            )
+            .is_err()
+        );
+        assert!(verify_owner_only_handle(guard.as_raw_handle().cast(), &identity.sid, 0).is_err());
+        drop(directory);
         assert!(std::fs::OpenOptions::new().write(true).open(&path).is_err());
         drop(guard);
         assert!(std::fs::OpenOptions::new().write(true).open(&path).is_ok());
