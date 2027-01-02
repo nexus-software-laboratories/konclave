@@ -14,6 +14,8 @@ use KonclaveLocalServiceTransport::{
     SESSION_GRANT_ID_LENGTH, ServiceProfileId, SessionCapabilities, SessionGrant,
     SessionGrantClaims, SessionGrantId,
 };
+#[cfg(windows)]
+use KonclaveSecretStorage::open_owner_protected_file_excluding_writers;
 use KonclaveSecretStorage::{
     SecretStorageError, ensure_owner_protected_directory, open_or_create_owner_protected_file,
     open_owner_protected_file,
@@ -341,6 +343,10 @@ impl LocalAuthorizationStore {
         let database_path = authorization_store_path(installation_record_path)?;
         let _installation = open_owner_protected_file(installation_record_path)
             .map_err(map_owner_protection_error)?;
+        #[cfg(windows)]
+        let mut database = open_owner_protected_file_excluding_writers(&database_path)
+            .map_err(map_owner_protection_error)?;
+        #[cfg(not(windows))]
         let mut database =
             open_owner_protected_file(&database_path).map_err(map_owner_protection_error)?;
         for suffix in ["-wal", "-shm", "-journal"] {

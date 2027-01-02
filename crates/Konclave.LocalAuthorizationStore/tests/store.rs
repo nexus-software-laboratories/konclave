@@ -560,6 +560,25 @@ fn inspection_validates_populated_state_without_changing_files() {
     assert_eq!(after_entries, before_entries);
 }
 
+#[cfg(windows)]
+#[test]
+fn inspection_refuses_an_open_sqlite_writer() {
+    let fixture = Fixture::new();
+    drop(fixture.open());
+    let database = fixture.database_path();
+    let before = std::fs::read(&database).unwrap();
+    let writer = Connection::open(&database).unwrap();
+
+    assert!(
+        LocalAuthorizationStore::inspect_existing(&fixture.installation_path, fixture.fingerprint)
+            .is_err()
+    );
+    drop(writer);
+    LocalAuthorizationStore::inspect_existing(&fixture.installation_path, fixture.fingerprint)
+        .unwrap();
+    assert_eq!(std::fs::read(database).unwrap(), before);
+}
+
 #[test]
 fn inspection_refuses_missing_state_and_sqlite_sidecars() {
     let fixture = Fixture::new();

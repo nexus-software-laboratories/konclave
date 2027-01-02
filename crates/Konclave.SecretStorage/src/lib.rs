@@ -27,6 +27,8 @@ pub use mls_storage::SealedMlsStorage;
 pub use native::{
     NativeEnrollmentCredentialStore, NativeLocalServiceIdentityStore, NativeWrappingKeyProvider,
 };
+#[cfg(windows)]
+pub use owner_file::open_owner_protected_file_excluding_writers;
 pub use owner_file::{
     create_or_verify_owner_protected_file, ensure_owner_protected_directory,
     open_or_create_owner_protected_file, open_owner_protected_file, replace_owner_protected_file,

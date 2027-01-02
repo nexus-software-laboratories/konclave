@@ -53,6 +53,22 @@ pub fn open_owner_protected_file(path: &Path) -> Result<File, SecretStorageError
     platform::open_file(path)
 }
 
+/// Opens an existing owner-only file while excluding write and delete handles.
+///
+/// The returned handle must remain open while exclusion is needed. It does not
+/// exclude an existing writable memory mapping or protect other files.
+///
+/// # Errors
+///
+/// Returns a finite unavailable or unsafe-storage error, including when a
+/// conflicting handle is already open.
+#[cfg(windows)]
+pub fn open_owner_protected_file_excluding_writers(
+    path: &Path,
+) -> Result<File, SecretStorageError> {
+    platform::open_file_excluding_writers(path)
+}
+
 /// Atomically replaces one owner-only file with another in the same directory.
 ///
 /// Both files must already satisfy the platform's exact owner-only policy.
@@ -275,6 +291,11 @@ mod platform {
 
     pub(super) fn open_file(path: &Path) -> Result<File, SecretStorageError> {
         KonclaveWindowsSecurity::open_owner_restricted_file(path).map_err(map_error)
+    }
+
+    pub(super) fn open_file_excluding_writers(path: &Path) -> Result<File, SecretStorageError> {
+        KonclaveWindowsSecurity::open_owner_restricted_file_excluding_writers(path)
+            .map_err(map_error)
     }
 
     pub(super) fn replace_file(
