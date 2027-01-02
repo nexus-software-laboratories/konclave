@@ -156,6 +156,135 @@ mod tests {
         assert!(LockedProfile::acquire(&root, profile).is_ok());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_read_guard_excludes_separate_authorization_runtime() {
+        use std::io::{Read as _, Write as _};
+        use std::process::{Child, Command, Stdio};
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        use KonclaveDomainCore::Ed25519PublicKey;
+        use KonclaveLocalAuthorizationStore::{
+            InstallationFingerprint, LocalAuthorizationStore, authorization_store_path,
+        };
+        use KonclaveLocalServiceTransport::{
+            AuthorizationPolicy, HarnessKind, InstalledIssuerRegistration, IssuerKeyId,
+            IssuerKeyVersion, IssuerRegistration, LOCAL_SERVICE_INSTALLATION_FILE,
+            ProfileAuthorization,
+        };
+        use KonclaveSecretStorage::{
+            create_or_verify_owner_protected_file, ensure_owner_protected_directory,
+            open_owner_protected_file_excluding_writers,
+        };
+
+        use crate::authorization_runtime::LiveAuthorizationRuntime;
+
+        const PATH_ENV: &str = "KONCLAVE_TEST_AUTH_GUARD_INSTALLATION";
+        const MODE_ENV: &str = "KONCLAVE_TEST_AUTH_GUARD_MODE";
+        const TEST_NAME: &str =
+            "profile_inventory::tests::windows_read_guard_excludes_separate_authorization_runtime";
+        let fingerprint = InstallationFingerprint::from_bytes([31; 32]);
+        if let Some(path) = std::env::var_os(PATH_ENV) {
+            let mode = std::env::var(MODE_ENV).unwrap();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let opened = runtime.block_on(LiveAuthorizationRuntime::open(
+                std::path::Path::new(&path),
+                fingerprint,
+            ));
+            assert_eq!(opened.is_ok(), mode != "blocked");
+            std::io::stderr().write_all(b"R").unwrap();
+            let mut release = [0];
+            std::io::stdin().read_exact(&mut release).unwrap();
+            drop(opened);
+            return;
+        }
+
+        struct TestChild(Child);
+
+        impl Drop for TestChild {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
+        impl TestChild {
+            fn start(path: &Path, mode: &str) -> Self {
+                let mut child = Self(
+                    Command::new(std::env::current_exe().unwrap())
+                        .args(["--exact", TEST_NAME, "--nocapture"])
+                        .env(PATH_ENV, path)
+                        .env(MODE_ENV, mode)
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::piped())
+                        .spawn()
+                        .unwrap(),
+                );
+                let mut stderr = child.0.stderr.take().unwrap();
+                let (sender, receiver) = mpsc::sync_channel(1);
+                let reader = std::thread::spawn(move || {
+                    let mut ready = [0];
+                    let result = stderr.read_exact(&mut ready).map(|()| ready[0]);
+                    let _ = sender.send(result);
+                });
+                assert_eq!(
+                    receiver
+                        .recv_timeout(Duration::from_secs(30))
+                        .unwrap()
+                        .unwrap(),
+                    b'R'
+                );
+                reader.join().unwrap();
+                child
+            }
+
+            fn finish(mut self) {
+                self.0.stdin.take().unwrap().write_all(b"x").unwrap();
+                assert!(self.0.wait().unwrap().success());
+            }
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let service = root.path().join("service");
+        ensure_owner_protected_directory(&service).unwrap();
+        let installation = service.join(LOCAL_SERVICE_INSTALLATION_FILE);
+        let issuer = InstalledIssuerRegistration::new(
+            IssuerKeyId::from_bytes([32; 16]),
+            IssuerKeyVersion::new(1).unwrap(),
+            IssuerRegistration::new(
+                Ed25519PublicKey::from_bytes([33; 32]),
+                HarnessKind::Copilot,
+                ProfileAuthorization::All,
+            ),
+        );
+        drop(
+            LocalAuthorizationStore::bootstrap(
+                &installation,
+                fingerprint,
+                &AuthorizationPolicy::account_trusted(),
+                &[issuer],
+                1,
+            )
+            .unwrap(),
+        );
+        create_or_verify_owner_protected_file(&installation, b"test-installation").unwrap();
+        let database = authorization_store_path(&installation).unwrap();
+
+        let running = TestChild::start(&installation, "available");
+        assert!(open_owner_protected_file_excluding_writers(&database).is_err());
+        running.finish();
+
+        let guard = open_owner_protected_file_excluding_writers(&database).unwrap();
+        TestChild::start(&installation, "blocked").finish();
+        drop(guard);
+        TestChild::start(&installation, "available").finish();
+    }
+
     #[cfg(unix)]
     #[test]
     fn inventory_rejects_linked_database() {
