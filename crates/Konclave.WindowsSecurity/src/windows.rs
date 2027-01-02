@@ -348,14 +348,24 @@ fn open_owner_restricted_file_with_sharing(
     share: u32,
     allow_inherited: bool,
 ) -> io::Result<File> {
-    verify_owner_restricted_directory_path_with_inheritance(
+    let parent_check = verify_owner_restricted_directory_path_with_inheritance(
         path.parent()
             .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?,
         allow_inherited,
-    )?;
+    );
+    #[cfg(test)]
+    if parent_check.is_err() {
+        eprintln!("[DEBUG-acl] parent verification failed");
+    }
+    parent_check?;
     let identity = current_process_identity().map_err(security_io_error)?;
     let handle = open_path_handle_with_sharing(path, GENERIC_READ, false, share)?;
-    verify_file_handle(&handle)?;
+    let file_check = verify_file_handle(&handle);
+    #[cfg(test)]
+    if file_check.is_err() {
+        eprintln!("[DEBUG-acl] file metadata verification failed");
+    }
+    file_check?;
     verify_owner_only_handle_with_inheritance(
         handle.as_raw_handle().cast::<c_void>(),
         &identity.sid,
@@ -860,11 +870,15 @@ fn verify_owner_only_handle_with_inheritance(
     }
     let _descriptor = OwnedSecurityDescriptor(descriptor);
     if owner.is_null() || dacl.is_null() {
+        #[cfg(test)]
+        eprintln!("[DEBUG-acl] missing owner or DACL");
         return Err(io::Error::from(io::ErrorKind::PermissionDenied));
     }
     // SAFETY: `owner` points inside the live descriptor returned by `GetSecurityInfo`
     // and `expected` is a validated SID.
     if unsafe { EqualSid(owner, expected.as_ptr()) } == 0 {
+        #[cfg(test)]
+        eprintln!("[DEBUG-acl] owner differs from current account");
         return Err(io::Error::from(io::ErrorKind::PermissionDenied));
     }
 
@@ -882,6 +896,11 @@ fn verify_owner_only_handle_with_inheritance(
     } == 0
         || information.AceCount != 1
     {
+        #[cfg(test)]
+        eprintln!(
+            "[DEBUG-acl] ACL information unavailable or ACE count differs: {}",
+            information.AceCount
+        );
         return Err(io::Error::from(io::ErrorKind::PermissionDenied));
     }
 
@@ -889,6 +908,8 @@ fn verify_owner_only_handle_with_inheritance(
     // SAFETY: the ACL reports exactly one ACE, index zero is in range, and `ace`
     // points to writable storage for the borrowed ACE pointer.
     if unsafe { GetAce(dacl, 0, &mut ace) } == 0 || ace.is_null() {
+        #[cfg(test)]
+        eprintln!("[DEBUG-acl] ACE unavailable");
         return Err(io::Error::from(io::ErrorKind::PermissionDenied));
     }
     // SAFETY: `ace` points to the first complete ACE in the live ACL.
@@ -902,6 +923,11 @@ fn verify_owner_only_handle_with_inheritance(
     if u32::from(allowed.Header.AceType) != ACCESS_ALLOWED_ACE_TYPE
         || ace_flags != expected_ace_flags
     {
+        #[cfg(test)]
+        eprintln!(
+            "[DEBUG-acl] ACE type or flags differ: type={} flags={} expected={}",
+            allowed.Header.AceType, ace_flags, expected_ace_flags
+        );
         return Err(io::Error::from(io::ErrorKind::PermissionDenied));
     }
     let ace_sid = std::ptr::addr_of!(allowed.SidStart)
@@ -910,6 +936,8 @@ fn verify_owner_only_handle_with_inheritance(
     // SAFETY: `SidStart` begins the variable-length SID contained in this complete
     // access-allowed ACE, and `expected` is a validated SID.
     if unsafe { EqualSid(ace_sid, expected.as_ptr()) } == 0 {
+        #[cfg(test)]
+        eprintln!("[DEBUG-acl] ACE principal differs from current account");
         return Err(io::Error::from(io::ErrorKind::PermissionDenied));
     }
     Ok(())
@@ -1037,6 +1065,12 @@ mod tests {
 
     #[test]
     fn owner_restricted_read_guard_accepts_inherited_profile_acl() {
+        for _ in 0..100 {
+            check_inherited_profile_acl();
+        }
+    }
+
+    fn check_inherited_profile_acl() {
         let root = tempfile::tempdir().unwrap();
         let profiles = root.path().join("profiles");
         ensure_owner_restricted_directory(&profiles).unwrap();
