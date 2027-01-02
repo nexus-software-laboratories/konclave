@@ -321,12 +321,33 @@ pub fn create_or_verify_owner_restricted_file(path: &Path, expected: &[u8]) -> i
 /// Returns an operating-system error when the file is absent, linked, not owned by
 /// this account, or has any additional allow ACE.
 pub fn open_owner_restricted_file(path: &Path) -> io::Result<File> {
+    open_owner_restricted_file_with_sharing(
+        path,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+    )
+}
+
+/// Opens an owner-only file while excluding handles requesting write or delete access.
+///
+/// The returned handle must remain open throughout the protected operation. Existing
+/// writable handles prevent acquisition. This does not exclude writes through a
+/// previously created writable memory mapping or protect other files.
+///
+/// # Errors
+///
+/// Returns an operating-system error when the file is unsafe, unavailable, or an
+/// existing handle conflicts with the requested sharing mode.
+pub fn open_owner_restricted_file_excluding_writers(path: &Path) -> io::Result<File> {
+    open_owner_restricted_file_with_sharing(path, FILE_SHARE_READ)
+}
+
+fn open_owner_restricted_file_with_sharing(path: &Path, share: u32) -> io::Result<File> {
     verify_owner_restricted_directory_path(
         path.parent()
             .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?,
     )?;
     let identity = current_process_identity().map_err(security_io_error)?;
-    let handle = open_path_handle(path, GENERIC_READ, false)?;
+    let handle = open_path_handle_with_sharing(path, GENERIC_READ, false, share)?;
     verify_file_handle(&handle)?;
     verify_owner_only_handle(handle.as_raw_handle().cast::<c_void>(), &identity.sid, 0)?;
     Ok(File::from(handle))
@@ -412,6 +433,20 @@ fn wide_path(path: &Path) -> io::Result<Vec<u16>> {
 }
 
 fn open_path_handle(path: &Path, access: u32, directory: bool) -> io::Result<OwnedHandle> {
+    let share = if directory {
+        FILE_SHARE_READ
+    } else {
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+    };
+    open_path_handle_with_sharing(path, access, directory, share)
+}
+
+fn open_path_handle_with_sharing(
+    path: &Path,
+    access: u32,
+    directory: bool,
+    share: u32,
+) -> io::Result<OwnedHandle> {
     let encoded = wide_path(path)?;
     let flags = FILE_FLAG_OPEN_REPARSE_POINT
         | if directory {
@@ -419,11 +454,6 @@ fn open_path_handle(path: &Path, access: u32, directory: bool) -> io::Result<Own
         } else {
             FILE_ATTRIBUTE_NORMAL
         };
-    let share = if directory {
-        FILE_SHARE_READ
-    } else {
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
-    };
     // SAFETY: `encoded` is live and NUL-terminated, no security-attribute pointer is
     // supplied, and the returned owned handle is adopted exactly once.
     let raw = unsafe {
@@ -863,7 +893,8 @@ mod tests {
         WindowsAccountVerifier, create_or_verify_owner_restricted_file,
         create_owner_restricted_named_pipe, ensure_owner_restricted_directory,
         open_or_create_owner_restricted_file, open_owner_restricted_file,
-        replace_owner_restricted_file, verify_owner_only_handle,
+        open_owner_restricted_file_excluding_writers, replace_owner_restricted_file,
+        verify_owner_only_handle,
     };
 
     fn endpoint(name: &str) -> String {
@@ -945,5 +976,27 @@ mod tests {
             .unwrap();
         assert_eq!(replaced, b"replacement");
         assert!(!replacement.exists());
+    }
+
+    #[test]
+    fn owner_restricted_read_guard_excludes_existing_and_new_writers() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("private");
+        ensure_owner_restricted_directory(&directory).unwrap();
+        let path = directory.join("record");
+        create_or_verify_owner_restricted_file(&path, b"unchanged").unwrap();
+
+        let writer = open_or_create_owner_restricted_file(&path).unwrap();
+        assert!(open_owner_restricted_file_excluding_writers(&path).is_err());
+        drop(writer);
+
+        let guard = open_owner_restricted_file_excluding_writers(&path).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"unchanged");
+        assert!(std::fs::OpenOptions::new().write(true).open(&path).is_err());
+        assert!(std::fs::remove_file(&path).is_err());
+        drop(guard);
+
+        assert!(std::fs::OpenOptions::new().write(true).open(&path).is_ok());
+        assert_eq!(std::fs::read(&path).unwrap(), b"unchanged");
     }
 }
