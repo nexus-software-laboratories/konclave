@@ -20,7 +20,7 @@ use windows_sys::Win32::Security::Authorization::{
 use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACL_SIZE_INFORMATION, AclSizeInformation, CONTAINER_INHERIT_ACE,
     DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetAclInformation, GetLengthSid,
-    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, IsValidSid,
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, INHERITED_ACE, IsValidSid,
     OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION, PSID, SECURITY_ATTRIBUTES,
     TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenIntegrityLevel, TokenUser,
 };
@@ -324,6 +324,7 @@ pub fn open_owner_restricted_file(path: &Path) -> io::Result<File> {
     open_owner_restricted_file_with_sharing(
         path,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        false,
     )
 }
 
@@ -331,25 +332,36 @@ pub fn open_owner_restricted_file(path: &Path) -> io::Result<File> {
 ///
 /// The returned handle must remain open throughout the protected operation. Existing
 /// writable handles prevent acquisition. This does not exclude writes through a
-/// previously created writable memory mapping or protect other files.
+/// previously created writable memory mapping or protect other files. The file and
+/// its parent may inherit their sole current-account allow ACE.
 ///
 /// # Errors
 ///
 /// Returns an operating-system error when the file is unsafe, unavailable, or an
 /// existing handle conflicts with the requested sharing mode.
 pub fn open_owner_restricted_file_excluding_writers(path: &Path) -> io::Result<File> {
-    open_owner_restricted_file_with_sharing(path, FILE_SHARE_READ)
+    open_owner_restricted_file_with_sharing(path, FILE_SHARE_READ, true)
 }
 
-fn open_owner_restricted_file_with_sharing(path: &Path, share: u32) -> io::Result<File> {
-    verify_owner_restricted_directory_path(
+fn open_owner_restricted_file_with_sharing(
+    path: &Path,
+    share: u32,
+    allow_inherited: bool,
+) -> io::Result<File> {
+    verify_owner_restricted_directory_path_with_inheritance(
         path.parent()
             .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?,
+        allow_inherited,
     )?;
     let identity = current_process_identity().map_err(security_io_error)?;
     let handle = open_path_handle_with_sharing(path, GENERIC_READ, false, share)?;
     verify_file_handle(&handle)?;
-    verify_owner_only_handle(handle.as_raw_handle().cast::<c_void>(), &identity.sid, 0)?;
+    verify_owner_only_handle_with_inheritance(
+        handle.as_raw_handle().cast::<c_void>(),
+        &identity.sid,
+        0,
+        allow_inherited,
+    )?;
     Ok(File::from(handle))
 }
 
@@ -394,13 +406,21 @@ pub fn replace_owner_restricted_file(source: &Path, destination: &Path) -> io::R
 }
 
 fn verify_owner_restricted_directory_path(path: &Path) -> io::Result<()> {
+    verify_owner_restricted_directory_path_with_inheritance(path, false)
+}
+
+fn verify_owner_restricted_directory_path_with_inheritance(
+    path: &Path,
+    allow_inherited: bool,
+) -> io::Result<()> {
     let identity = current_process_identity().map_err(security_io_error)?;
     let handle = open_path_handle(path, GENERIC_READ, true)?;
     verify_directory_handle(&handle)?;
-    verify_owner_only_handle(
+    verify_owner_only_handle_with_inheritance(
         handle.as_raw_handle().cast::<c_void>(),
         &identity.sid,
         OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
+        allow_inherited,
     )
 }
 
@@ -800,6 +820,15 @@ fn verify_owner_only_handle(
     expected: &OwnedSid,
     expected_ace_flags: u32,
 ) -> io::Result<()> {
+    verify_owner_only_handle_with_inheritance(handle, expected, expected_ace_flags, false)
+}
+
+fn verify_owner_only_handle_with_inheritance(
+    handle: HANDLE,
+    expected: &OwnedSid,
+    expected_ace_flags: u32,
+    allow_inherited: bool,
+) -> io::Result<()> {
     let mut owner = null_mut();
     let mut dacl = null_mut();
     let mut descriptor = null_mut();
@@ -864,8 +893,14 @@ fn verify_owner_only_handle(
     }
     // SAFETY: `ace` points to the first complete ACE in the live ACL.
     let allowed = unsafe { &*ace.cast::<ACCESS_ALLOWED_ACE>() };
+    let ace_flags = u32::from(allowed.Header.AceFlags);
+    let ace_flags = if allow_inherited {
+        ace_flags & !u32::from(INHERITED_ACE)
+    } else {
+        ace_flags
+    };
     if u32::from(allowed.Header.AceType) != ACCESS_ALLOWED_ACE_TYPE
-        || u32::from(allowed.Header.AceFlags) != expected_ace_flags
+        || ace_flags != expected_ace_flags
     {
         return Err(io::Error::from(io::ErrorKind::PermissionDenied));
     }
@@ -1014,5 +1049,7 @@ mod tests {
         assert!(std::fs::OpenOptions::new().write(true).open(&path).is_err());
         drop(guard);
         assert!(std::fs::OpenOptions::new().write(true).open(&path).is_ok());
+        std::fs::hard_link(&path, profile.join("linked.lock")).unwrap();
+        assert!(open_owner_restricted_file_excluding_writers(&path).is_err());
     }
 }
